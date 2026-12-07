@@ -129,6 +129,7 @@
       <li><b>成就：</b>点击右上角「🏆 成就」查看挑战目标，达成后自动解锁并提示，解锁记录随存档保存。</li>
       <li><b>自定义地形：</b><button id="btn-open-editor" class="btn small" style="margin:0 4px">🛠️ 打开自定义地形工具</button>在种子地形上涂抹修改，调整运营参数并导出；导出的地形可在「存档管理」中导入开局。</li>
       <li><b>种子预览：</b><button id="btn-open-preview" class="btn small" style="margin:0 4px">🔍 打开地图种子预览工具</button>输入任意种子即可查看对应地形（与游戏共用同一生成算法）。</li>
+      <li><b>新手教程：</b><button id="btn-open-tutorial" class="btn small" style="margin:0 4px">🎓 开始新手教程</button>分步讲解建站、划线、购车、经营管理与两个内置工具。</li>
     </ol>
     <p class="dim">提示：连接住宅区与商业区/工业区可获得最大客流；跨山区/河流的造价更高。运营参数已移至自定义地形工具，用种子生成的地图参数均为 1.0。</p>
     <button id="btn-helpok" class="btn primary">明白了</button>
@@ -142,6 +143,19 @@
     <div id="ach-list" class="ach-list"></div>
     <p class="dim" id="ach-summary" style="margin-top:14px"></p>
     <button id="btn-achok" class="btn primary" style="margin-top:12px">关闭</button>
+  </div>
+</div>
+
+<div id="modal-tutorial" class="modal hidden">
+  <div class="modal-box tutorial-box" style="max-width:680px">
+    <button id="btn-tutclose" class="modal-x">✕</button>
+    <div class="tut-step" id="tut-step">第 1 / 9 步</div>
+    <h2 id="tut-title"></h2>
+    <div id="tut-body" class="tut-body"></div>
+    <div class="tut-actions">
+      <button id="btn-tutprev" class="btn">← 上一步</button>
+      <button id="btn-tutnext" class="btn primary">下一步 →</button>
+    </div>
   </div>
 </div>
 

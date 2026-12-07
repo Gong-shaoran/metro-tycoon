@@ -223,6 +223,17 @@ input[type=color] {
 .ach-desc { font-size: 11px; color: var(--dim); line-height: 1.5; }
 .ach-prog { font-size: 11px; color: var(--accent); margin-top: 5px; }
 .ach-item.done .ach-prog { color: var(--green); }
+.tutorial-box { padding-bottom: 18px; }
+.tut-step { font-size: 11px; color: var(--accent); letter-spacing: 1px; margin-bottom: 6px; }
+.tutorial-box h2 { margin-bottom: 12px; }
+.tut-body { font-size: 14px; line-height: 1.85; min-height: 190px; }
+.tut-body ol, .tut-body ul { margin-left: 20px; }
+.tut-body li { margin-bottom: 8px; }
+.tut-body .btn { margin: 4px 6px 4px 0; }
+.tut-body .callout { background: var(--muted); border: 1px solid var(--border);
+  border-radius: var(--border-radius-md); padding: 10px 12px; margin-top: 12px; font-size: 13px; }
+.tut-actions { display: flex; justify-content: space-between; gap: 10px; margin-top: 18px;
+  border-top: 1px solid var(--border); padding-top: 14px; }
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; }
 ::-webkit-scrollbar-track { background: #0b1220; }

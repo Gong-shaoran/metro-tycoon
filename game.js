@@ -61,6 +61,98 @@ const ACHIEVEMENTS = [
   { id:'survivor', icon:'📅', name:'长治久安', desc:'安全运营满一年且未破产',
     prog:()=>(S.year-1)+'/1 年', check:()=>S.year>=2 && !S.gameover },
 ];
+
+const TUTORIAL_STEPS = [
+  { title:'欢迎来到地铁大亨', body:`
+    <p>你的目标：在随机城市里规划地铁网络，把乘客送到目的地，赚取票价并持续扩张。</p>
+    <ol>
+      <li>新地图生成后是<b>暂停</b>状态，左上角显示「▶ 继续」，点它时间才会流动。</li>
+      <li>默认速度是 <b>1×</b>，可在旁边下拉框选择 1× / 2× / 4× / 8×。</li>
+      <li>按空格键也可以随时暂停或继续。</li>
+    </ol>
+    <div class="callout">先把鼠标移到地图上的建筑，看看它属于住宅区、商业区还是工业区——这是决定客流方向的关键。</div>` },
+  { title:'第一步：建造车站', body:`
+    <ol>
+      <li>在左侧选择「🚉 建造车站」工具（快捷键 <b>2</b>）。</li>
+      <li>在有建筑的格子上点击建站，每座 <b>¥2,400</b>。</li>
+      <li><b>水域、公园、山区</b>不能建站，鼠标悬停会提示地块类型。</li>
+      <li>一座车站吸引周围 <b>3 格</b> 内的客流，覆盖住宅区与商业区/工业区才能形成通勤。</li>
+    </ol>
+    <div class="callout">建议先建 3–5 座站，把住宅区和商业区连起来，不要一开始铺满全图。</div>` },
+  { title:'第二步：规划线路', body:`
+    <ol>
+      <li>先点「＋ 新建线路」，给线路起个名字、选个颜色。</li>
+      <li>选「➖ 规划线路」工具（快捷键 <b>3</b>），依次点击刚建好的车站，它们就会连成线。</li>
+      <li>鼠标悬停在车站上会显示<b>铺设费用</b>：住宅 ¥200/格，水域 ¥600/格、山区 ¥520/格最贵。</li>
+      <li>勾选「闭环线路」可做成环线；「撤销上一站」和「删除线路」可纠错。</li>
+    </ol>
+    <div class="callout">线路至少需要 2 座车站。跨河或穿山虽然贵，但能打通被地形隔开的客流。</div>` },
+  { title:'第三步：购买与调整列车', body:`
+    <ol>
+      <li>切回「🖱 选择」工具（快捷键 <b>1</b>），在线路列表或地图上点选一条线路。</li>
+      <li>在右侧「购买列车」里选择<b>车型</b>与<b>编组数量</b>（1–6 节）后购买。</li>
+      <li>三种车型：<b>小型轻轨</b>便宜灵活、<b>标准地铁</b>容量大、<b>高速快线</b>速度快但贵。</li>
+      <li>点选地图上的列车，可随时改造车型/编组，或出售返还一半费用。</li>
+    </ol>
+    <div class="callout">编组越多载客越多，但速度略降、购车与每年维护费都会上升。</div>` },
+  { title:'第四步：运营与收支', body:`
+    <ol>
+      <li>乘客会自动寻找最近车站，按换乘算法规划路线，到站上下车并支付票价。</li>
+      <li>顶部 HUD 显示资金、候车人数、已送达人数和时间。</li>
+      <li>每 <b>2 天</b>为一个月，按月收<b>轨道维修费</b>（水域 ¥120/格最贵、山区 ¥80）。</li>
+      <li>每 <b>12 个月</b>为一年，按年收<b>车辆维护费</b>（按车型与编组计算）。</li>
+    </ol>
+    <div class="callout">资金低于 0 会破产。扩张前先看线路详情面板里列出的月度维修和列车年度维护。</div>` },
+  { title:'第五步：自定义与存档', body:`
+    <ol>
+      <li>点选车站或线路，在详情面板里可以修改<b>名称</b>和<b>线路颜色</b>。</li>
+      <li>右上角「🏆 成就」有 12 项挑战，达成后自动解锁并随存档保存。</li>
+      <li>左栏「存档管理」可导出/导入 JSON 存档；自动保存每 15 秒写入浏览器本地。</li>
+      <li>底栏显示当前地图种子，同一种子永远生成同一张地图。</li>
+    </ol>
+    <div class="callout">运营参数（票价、客流、成本）已移到自定义地形工具中，种子生成的地图默认都是 1.0。</div>` },
+  { title:'内置工具一：种子预览', body:`
+    <p>这是一个独立小工具，用来<b>先看地形再决定开局</b>。</p>
+    <ul>
+      <li>输入 1–99,999,999 的任意种子，立即显示对应地图（与游戏共用同一生成算法）。</li>
+      <li>左侧列出各区域地块数量，悬停可查看每个格子的类型与是否可建站。</li>
+      <li>可以随机种子、用 <code>?seed=</code> 链接分享，并一键返回游戏。</li>
+    </ul>
+    <button class="btn" data-tut-open="preview">🔍 打开种子预览工具</button>` },
+  { title:'内置工具二：自定义地形', body:`
+    <p>这是地形编辑器，可以<b>在种子地形上二次加工</b>。</p>
+    <ul>
+      <li>先载入一个种子作为底图，再用 6 种区域笔刷（1×1 / 3×3 / 5×5）涂抹修改。</li>
+      <li>在工具里调整票价、客流、运营成本，随地形一起导出。</li>
+      <li>导出的 JSON 可以在游戏「存档管理 → 🗺️ 导入自定义地形」中导入开局。</li>
+    </ul>
+    <button class="btn" data-tut-open="editor">🛠️ 打开自定义地形工具</button>` },
+  { title:'开始你的第一条线路', body:`
+    <p>推荐的上手顺序：</p>
+    <ol>
+      <li>用种子预览挑一张住宅与商业分布靠近的地图。</li>
+      <li>建 3–5 座站，连住宅区与商业区。</li>
+      <li>买 1 列标准地铁（编组 2–3），点「▶ 继续」开始运营。</li>
+      <li>观察候车人数与收入，逐步加站、加车或开第二条线。</li>
+    </ol>
+    <div class="callout">记住：跨水域和山区的造价与维修都更贵，但往往值得。祝你好运！</div>` },
+];
+let tutIndex = 0;
+function renderTutorial(){
+  const s=TUTORIAL_STEPS[tutIndex];
+  $('tut-step').textContent=`第 ${tutIndex+1} / ${TUTORIAL_STEPS.length} 步`;
+  $('tut-title').textContent=s.title;
+  $('tut-body').innerHTML=s.body;
+  $('btn-tutprev').disabled=tutIndex===0;
+  $('btn-tutnext').textContent=tutIndex===TUTORIAL_STEPS.length-1?'完成 ✓':'下一步 →';
+  $('modal-tutorial').querySelector('.modal-box').scrollTop=0;
+}
+function openTutorial(){
+  tutIndex=0;
+  renderTutorial();
+  $('modal-help').classList.add('hidden');
+  $('modal-tutorial').classList.remove('hidden');
+}
 const ZONE_COLORS = TERRAIN.ZONE_COLORS;
 const ZONE_NAMES = TERRAIN.ZONE_NAMES;
 const BUILDABLE = TERRAIN.BUILDABLE;
@@ -1197,7 +1289,7 @@ $('btn-achievements').onclick=()=>{
 };
 $('btn-closeach').onclick=()=>$('modal-achievements').classList.add('hidden');
 $('btn-achok').onclick=()=>$('modal-achievements').classList.add('hidden');
-['modal-help','modal-achievements'].forEach(id=>{
+['modal-help','modal-achievements','modal-tutorial'].forEach(id=>{
   const m=$(id);
   m.addEventListener('click', e=>{ if(e.target===m) m.classList.add('hidden'); });
 });
@@ -1207,6 +1299,19 @@ $('btn-open-preview').onclick=()=>{
 $('btn-open-editor').onclick=()=>{
   window.open('terrain-editor.html?seed='+S.seed, '_blank', 'noopener');
 };
+$('btn-open-tutorial').onclick=openTutorial;
+$('btn-tutclose').onclick=()=>$('modal-tutorial').classList.add('hidden');
+$('btn-tutprev').onclick=()=>{ if(tutIndex>0){ tutIndex--; renderTutorial(); } };
+$('btn-tutnext').onclick=()=>{
+  if(tutIndex<TUTORIAL_STEPS.length-1){ tutIndex++; renderTutorial(); }
+  else $('modal-tutorial').classList.add('hidden');
+};
+$('tut-body').addEventListener('click', e=>{
+  const b=e.target.closest('[data-tut-open]');
+  if(!b) return;
+  const file=b.dataset.tutOpen==='preview' ? 'seed-preview.html' : 'terrain-editor.html';
+  window.open(file+'?seed='+S.seed, '_blank', 'noopener');
+});
 
 $('btn-zoomin').onclick=()=>setZoom(S.zoom*1.25);
 $('btn-zoomout').onclick=()=>setZoom(S.zoom/1.25);
