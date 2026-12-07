@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>地图种子预览 · 地铁大亨</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    #map-scroll { align-items: flex-start; justify-content: flex-start; }
+    #map { max-width: 100%; max-height: 100%; width: auto; height: auto; cursor: crosshair; }
+    .stat-row { display:flex; align-items:center; gap:8px; font-size:12px; padding:4px 0; }
+    .stat-row .line-dot { width:10px; height:10px; }
+    .stat-row b { margin-left:auto; font-variant-numeric: tabular-nums; }
+    .hint { font-size:11px; color:var(--dim); line-height:1.7; }
+    .sig { font-family: monospace; font-size:10px; color:var(--dim); word-break:break-all; line-height:1.5; }
+    #seed-tip { position:absolute; pointer-events:none; display:none; background:rgba(15,23,42,.95);
+      border:1px solid var(--accent); border-radius:5px; padding:5px 8px; font-size:11px; z-index:8; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand"><span class="logo">🔍</span> 地图种子预览 <small>SEED PREVIEW</small></div>
+    <div class="hud">
+      <div class="hud-item"><span class="lbl">当前种子</span><span class="val" id="prev-seed">—</span></div>
+      <div class="hud-item"><span class="lbl">地图尺寸</span><span class="val">48 × 32</span></div>
+      <div class="hud-item"><span class="lbl">地块总数</span><span class="val">1,536</span></div>
+    </div>
+    <div class="top-actions"><button id="btn-back" class="btn">← 返回游戏</button></div>
+  </header>
+
+  <div class="main">
+    <aside id="toolbar">
+      <section>
+        <h3>输入种子</h3>
+        <input type="number" id="inp-seed" min="1" max="99999999" step="1" placeholder="1 – 99999999"
+               style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:7px;font-size:13px;">
+        <button id="btn-preview" class="btn wide primary">预览地形</button>
+        <button id="btn-random" class="btn wide">🎲 随机种子</button>
+        <div class="save-status">每个种子对应唯一地形，范围 1 – 99,999,999。</div>
+      </section>
+
+      <section>
+        <h3>地形统计</h3>
+        <div id="stats"></div>
+      </section>
+
+      <section>
+        <h3>说明</h3>
+        <p class="hint">本工具与游戏共用同一套地形生成算法。输入游戏中显示的种子，即可预览到完全相同的地图。</p>
+        <p class="hint" style="margin-top:10px">灰色三角为山区、蓝色波纹为水域，两者都不能建站；绿色为公园。</p>
+        <div class="sig" id="sig"></div>
+      </section>
+    </aside>
+
+    <div id="map-wrap">
+      <div id="map-scroll"><canvas id="map" width="1728" height="1152"></canvas></div>
+      <div id="seed-tip"></div>
+      <div id="toast"></div>
+    </div>
+  </div>
+
+  <footer id="bottombar">
+    <div class="finance">
+      <span>住宅 <b id="f-res">0</b></span>
+      <span>商业 <b id="f-com">0</b></span>
+      <span>工业 <b id="f-ind">0</b></span>
+      <span>可建站 <b id="f-build">0</b></span>
+    </div>
+    <div id="statusmsg">输入种子，点击「预览地形」</div>
+  </footer>
+</div>
+
+<script src="terrain.js"></script>
+<script>
+(function(){
+  const $ = id => document.getElementById(id);
+  const canvas = $('map'), ctx = canvas.getContext('2d');
+  let currentTiles = [];
+
+  function toast(msg, err=false){
+    const el=$('toast');
+    el.textContent=msg;
+    el.className='show'+(err?' err':'');
+    clearTimeout(toast._t);
+    toast._t=setTimeout(()=>el.className='',2200);
+  }
+
+  function preview(seed){
+    if(!Number.isInteger(seed) || seed<1 || seed>TERRAIN.SEED_MAX){
+      toast('种子必须是 1 – 99,999,999 的整数', true);
+      return;
+    }
+    currentTiles = TERRAIN.generateTiles(seed);
+    TERRAIN.drawTerrain(ctx, currentTiles);
+    $('prev-seed').textContent = seed;
+    $('inp-seed').value = seed;
+    const counts = {};
+    for(const t of currentTiles) counts[t.type]=(counts[t.type]||0)+1;
+    const order=['residential','commercial','industrial','park','water','mountain'];
+    $('stats').innerHTML = order.map(k=>
+      `<div class="stat-row"><span class="line-dot" style="background:${TERRAIN.ZONE_COLORS[k].building}"></span>${TERRAIN.ZONE_NAMES[k]}<b>${counts[k]||0}</b></div>`
+    ).join('');
+    const buildable = currentTiles.filter(t=>TERRAIN.BUILDABLE(t.type)).length;
+    $('f-res').textContent=counts.residential||0;
+    $('f-com').textContent=counts.commercial||0;
+    $('f-ind').textContent=counts.industrial||0;
+    $('f-build').textContent=buildable;
+    const sig = TERRAIN.signature(currentTiles);
+    $('sig').textContent='地形签名：'+sig.slice(0,60)+'…';
+    $('statusmsg').textContent='已生成种子 '+seed+' 的地图';
+    try{ history.replaceState(null,'','?seed='+seed); }catch(e){}
+  }
+
+  $('btn-preview').onclick=()=>{
+    const v=Number($('inp-seed').value);
+    preview(Number.isInteger(v)?v:NaN);
+  };
+  $('inp-seed').addEventListener('keydown', e=>{ if(e.key==='Enter') $('btn-preview').click(); });
+  $('btn-random').onclick=()=>preview(1+Math.floor(Math.random()*TERRAIN.SEED_MAX));
+  $('btn-back').onclick=()=>{ location.href='index.html'; };
+
+  canvas.addEventListener('mousemove', e=>{
+    const r=canvas.getBoundingClientRect();
+    const x=Math.floor((e.clientX-r.left)*(canvas.width/r.width)/TERRAIN.TILE);
+    const y=Math.floor((e.clientY-r.top)*(canvas.height/r.height)/TERRAIN.TILE);
+    const tip=$('seed-tip');
+    if(x<0||y<0||x>=TERRAIN.MAP_W||y>=TERRAIN.MAP_H){ tip.style.display='none'; return; }
+    const t=currentTiles[y*TERRAIN.MAP_W+x];
+    if(!t){ tip.style.display='none'; return; }
+    tip.textContent=`(${x}, ${y}) ${TERRAIN.ZONE_NAMES[t.type]}`+(t.size?` · 规模 ${t.size}`:'')+
+      (TERRAIN.BUILDABLE(t.type)?' · 可建站':' · 不可建站');
+    tip.style.display='block';
+    const wrap=$('map-wrap').getBoundingClientRect();
+    tip.style.left=(e.clientX-wrap.left+14)+'px';
+    tip.style.top=(e.clientY-wrap.top+14)+'px';
+  });
+  canvas.addEventListener('mouseleave', ()=>$('seed-tip').style.display='none');
+
+  const m=location.search.match(/[?&]seed=(\d+)/);
+  const initial=m?Number(m[1]):NaN;
+  preview(Number.isInteger(initial)&&initial>=1&&initial<=TERRAIN.SEED_MAX ? initial : 1+Math.floor(Math.random()*TERRAIN.SEED_MAX));
+})();
+</script>
+</body>
+</html>

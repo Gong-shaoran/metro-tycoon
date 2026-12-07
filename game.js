@@ -1,0 +1,1173 @@
+/* ============================================================
+   地铁大亨 · Metro Tycoon 2
+   随机地图地铁模拟经营游戏
+   - 48×32 地图 / 缩放 / 分区域轨道造价 / 山区
+   - 离屏地形缓存 + 路线缓存 + 二叉堆寻路 + 加权客流采样
+   - JSON 存档导入导出 + 自动保存
+   ============================================================ */
+
+// ---------- 常量 ----------
+const MAP_W = TERRAIN.MAP_W, MAP_H = TERRAIN.MAP_H, TILE = TERRAIN.TILE;
+const CANVAS_W = MAP_W * TILE, CANVAS_H = MAP_H * TILE;
+const STATION_COST = 2400;
+const START_FUNDS = 85000;
+const SEED_MAX = 99999999;
+const CATCHMENT = 3.2;
+const DWELL_TIME = 1.6;
+const SAVE_KEY = 'metroTycoon_save_v3';
+const SAVE_VERSION = 3;
+
+const TRACK_COST = {
+  residential: 200, commercial: 260, industrial: 300,
+  park: 380, water: 600, mountain: 520
+};
+const LINE_COLORS = ['#ef4444','#3b82f6','#10b981','#f59e0b','#8b5cf6','#ec4899','#06b6d4','#84cc16','#f97316','#14b8a6'];
+const TRAIN_TYPES = {
+  light:   { name:'小型轻轨', capacity:40, speed:1.45, cost:6000,  opcost:0.9, icon:'🚃' },
+  metro:   { name:'标准地铁', capacity:80, speed:1.15, cost:11000, opcost:1.5, icon:'🚇' },
+  express: { name:'高速快线', capacity:60, speed:1.95, cost:17000, opcost:2.2, icon:'🚄' },
+};
+const ZONE_COLORS = TERRAIN.ZONE_COLORS;
+const ZONE_NAMES = TERRAIN.ZONE_NAMES;
+const BUILDABLE = TERRAIN.BUILDABLE;
+
+// ---------- 状态 ----------
+let S;
+function freshState() {
+  return {
+    funds: START_FUNDS,
+    tiles: [], stations: [], lines: [], trains: [],
+    connected: [], connectedByType: {residential:[],commercial:[],industrial:[]},
+    prefix: [], totalWeight: 0, spawnAcc: 0,
+    stationLines: new Map(),
+    settings: { speed: 2, fare: 1, demand: 1, opcost: 1 },
+    stats: { income: 0, expense: 0, delivered: 0 },
+    time: 0, day: 1, paused: false,
+    tool: 'select', activeLineId: null, selected: null, hover: null,
+    adjDirty: true, adj: new Map(), routeCache: new Map(),
+    floaters: [], nextId: 1, gameover: false,
+    seed: 1, customTerrain: false, zoom: 1, autoSave: true, terrain: null,
+  };
+}
+
+// ---------- 工具 ----------
+const $ = id => document.getElementById(id);
+const fmt = n => '¥' + Math.round(n).toLocaleString('zh-CN');
+const clamp = (v,a,b) => Math.max(a, Math.min(b,v));
+const pick = arr => arr[Math.floor(Math.random()*arr.length)];
+function randomSeed(){ return 1 + Math.floor(Math.random()*SEED_MAX); }
+function esc(s){
+  return String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+const tileIdx = (x,y) => y*MAP_W + x;
+const inMap = (x,y) => x>=0 && x<MAP_W && y>=0 && y<MAP_H;
+const getStation = id => S.stations.find(s=>s.id===id);
+const getLine = id => S.lines.find(l=>l.id===id);
+const getTrain = id => S.trains.find(t=>t.id===id);
+const nextId = () => S.nextId++;
+
+function toast(msg, isErr=false){
+  const el = $('toast');
+  el.textContent = msg;
+  el.className = 'show' + (isErr ? ' err' : '');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(()=> el.className='', 2200);
+}
+function status(msg){ $('statusmsg').textContent = msg; }
+function spend(amount){
+  S.funds -= amount;
+  S.stats.expense += amount;
+  if(S.funds < 0 && !S.gameover){
+    S.gameover = true; S.paused = true;
+    $('gameover').classList.remove('hidden');
+  }
+}
+function earn(amount){ S.funds += amount; S.stats.income += amount; }
+function floater(x,y,text,color){ S.floaters.push({x,y,text,color,life:1}); }
+
+// ---------- 地图生成 / 地形缓存 ----------
+function generateMap(){
+  S.tiles = TERRAIN.generateTiles(S.seed);
+  buildTerrainCanvas();
+}
+
+function buildTerrainCanvas(){
+  const cv = document.createElement('canvas');
+  cv.width = CANVAS_W; cv.height = CANVAS_H;
+  TERRAIN.drawTerrain(cv.getContext('2d'), S.tiles);
+  S.terrain = cv;
+}
+
+// ---------- 覆盖区 / 客流权重 ----------
+function refreshCoverage(){
+  S.connected = [];
+  S.connectedByType = {residential:[],commercial:[],industrial:[]};
+  S.prefix = [];
+  S.totalWeight = 0;
+  for(let y=0;y<MAP_H;y++) for(let x=0;x<MAP_W;x++){
+    const t = S.tiles[tileIdx(x,y)];
+    t.stationId = null;
+    if(!BUILDABLE(t.type) || t.size===0) continue;
+    let best = CATCHMENT, bestId = null;
+    for(const st of S.stations){
+      const d = Math.hypot(st.x-x, st.y-y);
+      if(d <= best){ best = d; bestId = st.id; }
+    }
+    if(bestId===null) continue;
+    t.stationId = bestId;
+    const item = { x, y, type:t.type, size:t.size, stationId:bestId };
+    S.connected.push(item);
+    S.connectedByType[t.type].push(item);
+    S.totalWeight += t.size/5;
+    S.prefix.push(S.totalWeight);
+  }
+  S.spawnAcc = Math.min(S.spawnAcc, 10);
+}
+
+function pickConnectedTile(){
+  if(!S.connected.length || S.totalWeight<=0) return null;
+  const r = Math.random()*S.totalWeight;
+  let lo=0, hi=S.connected.length-1;
+  while(lo<hi){
+    const mid=(lo+hi)>>1;
+    if(S.prefix[mid] < r) lo=mid+1; else hi=mid;
+  }
+  return S.connected[lo];
+}
+
+// ---------- 网络缓存 + 二叉堆寻路 ----------
+class MinHeap {
+  constructor(){ this.a = []; }
+  get size(){ return this.a.length; }
+  push(item){
+    const a=this.a; a.push(item); let i=a.length-1;
+    while(i>0){
+      const p=(i-1)>>1;
+      if(a[p].c <= a[i].c) break;
+      const tmp=a[p]; a[p]=a[i]; a[i]=tmp; i=p;
+    }
+  }
+  pop(){
+    const a=this.a, top=a[0], last=a.pop();
+    if(a.length){
+      a[0]=last; let i=0;
+      for(;;){
+        const l=2*i+1, r=l+1; let s=i;
+        if(l<a.length && a[l].c<a[s].c) s=l;
+        if(r<a.length && a[r].c<a[s].c) s=r;
+        if(s===i) break;
+        const tmp=a[s]; a[s]=a[i]; a[i]=tmp; i=s;
+      }
+    }
+    return top;
+  }
+}
+
+function markNetworkDirty(){ S.adjDirty = true; }
+
+function rebuildNetworkCache(){
+  S.stationLines = new Map();
+  const adj = new Map();
+  const addEdge = (a,b,lineId,dist)=>{
+    if(!adj.has(a)) adj.set(a,[]);
+    if(!adj.has(b)) adj.set(b,[]);
+    adj.get(a).push({to:b,lineId,dist});
+    adj.get(b).push({to:a,lineId,dist});
+  };
+  for(const line of S.lines){
+    for(const id of line.stations){
+      if(!getStation(id)) continue;
+      if(!S.stationLines.has(id)) S.stationLines.set(id,[]);
+      S.stationLines.get(id).push(line);
+    }
+    const sts = line.stations;
+    if(sts.length<2) continue;
+    for(let i=0;i<sts.length;i++){
+      if(!line.loop && i===sts.length-1) break;
+      const a=sts[i], b=sts[(i+1)%sts.length];
+      const sa=getStation(a), sb=getStation(b);
+      if(a===b || !sa || !sb) continue;
+      addEdge(a,b,line.id,Math.hypot(sa.x-sb.x,sa.y-sb.y));
+    }
+  }
+  S.adj = adj;
+  S.routeCache.clear();
+  S.adjDirty = false;
+}
+
+function findRouteDijkstra(adj, start, end){
+  const dist = new Map(), prev = new Map(), heap = new MinHeap();
+  const key = (s,l)=> s+'|'+l;
+  const sk = key(start,null);
+  dist.set(sk,0);
+  heap.push({c:0,s:start,l:null,k:sk});
+  while(heap.size){
+    const cur = heap.pop();
+    if(cur.c > (dist.get(cur.k) ?? Infinity)) continue;
+    if(cur.s === end){
+      const steps = [];
+      let k = cur.k;
+      while(k){
+        const parts = k.split('|');
+        steps.push({ s:+parts[0], l: parts[1]==='null' ? null : +parts[1] });
+        k = prev.get(k);
+      }
+      steps.reverse();
+      const legs = [];
+      let i = 1;
+      while(i < steps.length){
+        const lineId = steps[i].l;
+        let j = i;
+        while(j+1 < steps.length && steps[j+1].l === lineId) j++;
+        const board = steps[i-1].s, alight = steps[j].s;
+        const sa = getStation(board), sb = getStation(alight);
+        legs.push({ lineId, board, alight, dist: sa&&sb ? Math.hypot(sa.x-sb.x,sa.y-sb.y) : 0 });
+        i = j+1;
+      }
+      return legs.length ? legs : null;
+    }
+    for(const e of (adj.get(cur.s)||[])){
+      const transfer = (cur.l!==null && cur.l!==e.lineId) ? 5 : 0;
+      const nc = cur.c + e.dist + transfer;
+      const nk = key(e.to, e.lineId);
+      if(nc < (dist.get(nk) ?? Infinity)){
+        dist.set(nk,nc); prev.set(nk,cur.k);
+        heap.push({c:nc,s:e.to,l:e.lineId,k:nk});
+      }
+    }
+  }
+  return null;
+}
+
+function findRoute(a, b){
+  if(S.adjDirty) rebuildNetworkCache();
+  if(a==null || b==null || a===b) return null;
+  const key = a+'|'+b;
+  if(S.routeCache.has(key)) return S.routeCache.get(key);
+  const legs = findRouteDijkstra(S.adj, a, b);
+  S.routeCache.set(key, legs);
+  return legs;
+}
+
+// ---------- 乘客 ----------
+function spawnPassenger(tile){
+  const types = ['residential','commercial','industrial'].filter(t=>t!==tile.type);
+  for(let attempt=0; attempt<3; attempt++){
+    const destType = pick(types);
+    const list = S.connectedByType[destType];
+    if(!list || !list.length) continue;
+    const dest = pick(list);
+    if(!dest || dest.stationId===tile.stationId) continue;
+    const legs = findRoute(tile.stationId, dest.stationId);
+    if(!legs) continue;
+    const st = getStation(tile.stationId);
+    if(!st || st.waiting.length>=80) return;
+    st.waiting.push({ id:nextId(), legs, legIndex:0, leg:legs[0], destType, born:S.time, originType:tile.type });
+    return;
+  }
+}
+
+function generatePassengers(dt){
+  if(S.connected.length<2 || S.totalWeight<=0) return;
+  S.spawnAcc += 0.013 * S.settings.demand * S.totalWeight * dt;
+  let n = 0;
+  while(S.spawnAcc>=1 && n<300){
+    S.spawnAcc -= 1; n++;
+    const tile = pickConnectedTile();
+    if(tile) spawnPassenger(tile);
+  }
+  if(S.spawnAcc > 10) S.spawnAcc = 10;
+}
+
+function totalWaiting(){
+  let n=0;
+  for(const s of S.stations) n += s.waiting.length;
+  for(const tr of S.trains) n += tr.riders.length;
+  return n;
+}
+
+// ---------- 列车 ----------
+function getNextIndex(tr, line){
+  const n = line.stations.length;
+  if(line.loop) return (tr.idx + tr.dir + n) % n;
+  let ni = tr.idx + tr.dir;
+  if(ni>=n){ tr.dir=-1; ni=tr.idx-1; }
+  if(ni<0){ tr.dir=1; ni=tr.idx+1; }
+  return ni;
+}
+function isAhead(tr, line, alightId){
+  const ai = line.stations.indexOf(alightId);
+  if(ai<0) return false;
+  if(line.loop) return ai!==tr.idx;
+  return tr.dir>0 ? ai>tr.idx : ai<tr.idx;
+}
+function onArrive(tr, line, stationId){
+  const st = getStation(stationId);
+  if(!st) return;
+  for(let i=tr.riders.length-1;i>=0;i--){
+    const p = tr.riders[i];
+    if(p.leg.alight !== stationId) continue;
+    tr.riders.splice(i,1);
+    if(p.legIndex >= p.legs.length-1){
+      const d = p.legs.reduce((a,l)=>a+l.dist,0);
+      const fare = Math.max(2, Math.round((5+d*2.1)*S.settings.fare));
+      earn(fare);
+      S.stats.delivered++;
+      floater(st.px, st.py-14, '+'+fare, '#4ade80');
+    } else {
+      p.legIndex++;
+      p.leg = p.legs[p.legIndex];
+      st.waiting.push(p);
+    }
+  }
+  const spec = TRAIN_TYPES[tr.type];
+  const cap = spec.capacity * tr.formation;
+  for(const p of st.waiting.slice()){
+    if(tr.riders.length>=cap) break;
+    if(p.leg.lineId!==line.id) continue;
+    if(!isAhead(tr,line,p.leg.alight)) continue;
+    const idx = st.waiting.indexOf(p);
+    if(idx>=0) st.waiting.splice(idx,1);
+    tr.riders.push(p);
+  }
+}
+function updateTrainPos(tr, line){
+  if(!line || line.stations.length<2) return;
+  const from = getStation(line.stations[tr.idx]);
+  const to = getStation(line.stations[getNextIndex(tr,line)]);
+  if(!from||!to) return;
+  tr.x = from.px + (to.px-from.px)*tr.t;
+  tr.y = from.py + (to.py-from.py)*tr.t;
+  tr.dx = Math.sign(to.x-from.x) || 1;
+  tr.dy = Math.sign(to.y-from.y);
+}
+function moveTrains(dt){
+  for(const tr of S.trains){
+    const line = getLine(tr.lineId);
+    if(!line || line.stations.length<2) continue;
+    if(tr.idx >= line.stations.length) tr.idx = 0;
+    if(tr.dwell>0){ tr.dwell=Math.max(0,tr.dwell-dt); updateTrainPos(tr,line); continue; }
+    const from = getStation(line.stations[tr.idx]);
+    const ni = getNextIndex(tr,line);
+    const to = getStation(line.stations[ni]);
+    if(!from||!to) continue;
+    const dist = Math.hypot(to.x-from.x,to.y-from.y) || 0.5;
+    const spec = TRAIN_TYPES[tr.type];
+    const speed = spec.speed * (1-(tr.formation-1)*0.04);
+    tr.t += speed*dt/dist;
+    if(tr.t>=1){
+      tr.t=0; tr.idx=ni;
+      getNextIndex(tr,line); // 终点站先掉头，再判断上车方向
+      onArrive(tr,line,line.stations[ni]);
+      tr.dwell=DWELL_TIME;
+    }
+    updateTrainPos(tr,line);
+  }
+}
+function update(dt){
+  S.time += dt;
+  S.day = Math.floor(S.time/120)+1;
+  generatePassengers(dt);
+  moveTrains(dt);
+  let op = 0;
+  for(const tr of S.trains) op += TRAIN_TYPES[tr.type].opcost*tr.formation*S.settings.opcost*dt*0.68;
+  if(op>0) spend(op);
+  for(let i=S.floaters.length-1;i>=0;i--){
+    S.floaters[i].life -= dt*0.7;
+    if(S.floaters[i].life<=0) S.floaters.splice(i,1);
+  }
+}
+
+// ---------- 建造 / 造价 ----------
+function trackSegmentCost(a, b){
+  const dx=b.x-a.x, dy=b.y-a.y;
+  const n = Math.max(Math.abs(dx), Math.abs(dy), 1);
+  let cost = 0;
+  for(let i=0;i<=n;i++){
+    const x = clamp(Math.round(a.x+dx*i/n),0,MAP_W-1);
+    const y = clamp(Math.round(a.y+dy*i/n),0,MAP_H-1);
+    const t = S.tiles[tileIdx(x,y)];
+    cost += TRACK_COST[t.type] || 200;
+  }
+  return Math.round(cost);
+}
+
+function buildStation(x,y){
+  if(!inMap(x,y)) return;
+  const t = S.tiles[tileIdx(x,y)];
+  if(!BUILDABLE(t.type)){
+    toast(t.type==='mountain' ? '山区地质不稳，无法建站' : '此处无法建造车站', true);
+    return;
+  }
+  if(S.stations.some(s=>s.x===x && s.y===y)){ toast('这里已经有车站了', true); return; }
+  if(S.funds < STATION_COST){ toast('资金不足，无法建站', true); return; }
+  spend(STATION_COST);
+  const st = { id:nextId(), x, y, px:x*TILE+TILE/2, py:y*TILE+TILE/2,
+               name:'车站 '+String(S.stations.length).padStart(2,'0'), waiting:[] };
+  S.stations.push(st);
+  refreshCoverage();
+  markNetworkDirty();
+  status('已建造 '+st.name+'（−'+fmt(STATION_COST)+'）');
+  renderAll();
+}
+
+function addStationToLine(stationId){
+  if(!S.activeLineId) createLine();
+  const line = getLine(S.activeLineId);
+  if(!line) return;
+  if(line.stations.length && line.stations[line.stations.length-1]===stationId){
+    toast('该站已是线路终点'); return;
+  }
+  if(line.stations.includes(stationId)){
+    if(line.loop && line.stations.length>=3 && line.stations[0]===stationId){ toast('线路已成环'); return; }
+    toast('该站已在线路中'); return;
+  }
+  const st = getStation(stationId);
+  let cost = 0;
+  if(line.stations.length){
+    const prev = getStation(line.stations[line.stations.length-1]);
+    if(prev) cost += trackSegmentCost(prev, st);
+  }
+  if(line.loop && line.stations.length>=2){
+    const first = getStation(line.stations[0]);
+    if(first) cost += trackSegmentCost(first, st);
+  }
+  if(S.funds < cost){ toast('资金不足，需要 '+fmt(cost), true); return; }
+  spend(cost);
+  line.stations.push(stationId);
+  markNetworkDirty();
+  status(line.name+' 新增 '+st.name+(cost?'（−'+fmt(cost)+'）':''));
+  renderAll();
+}
+
+function createLine(){
+  const used = S.lines.map(l=>l.color);
+  const color = LINE_COLORS.find(c=>!used.includes(c)) || pick(LINE_COLORS);
+  const line = { id:nextId(), color, name:'线路 '+String.fromCharCode(65+S.lines.length), stations:[], loop:false };
+  S.lines.push(line);
+  S.activeLineId = line.id;
+  S.selected = {kind:'line', id:line.id};
+  markNetworkDirty();
+  renderAll();
+  return line;
+}
+
+function deleteLine(){
+  if(S.activeLineId==null) return;
+  const line = getLine(S.activeLineId);
+  if(!line) return;
+  S.lines = S.lines.filter(l=>l.id!==line.id);
+  let refund = 0;
+  for(const tr of S.trains.filter(t=>t.lineId===line.id)){
+    refund += Math.round(TRAIN_TYPES[tr.type].cost*0.5);
+    const st = getStation(line.stations[tr.idx]);
+    if(st) for(const p of tr.riders) st.waiting.push(p);
+  }
+  S.trains = S.trains.filter(t=>t.lineId!==line.id);
+  S.funds += refund;
+  S.activeLineId = S.lines.length ? S.lines[S.lines.length-1].id : null;
+  S.selected = S.activeLineId ? {kind:'line', id:S.activeLineId} : null;
+  markNetworkDirty();
+  toast('已删除 '+line.name+(refund?'，返还 '+fmt(refund):''));
+  renderAll();
+}
+
+function demolishAt(x,y){
+  const tr = S.trains.find(t=>Math.hypot(t.x-(x*TILE+TILE/2), t.y-(y*TILE+TILE/2))<TILE*0.5);
+  if(tr){
+    const refund = Math.round(TRAIN_TYPES[tr.type].cost*0.5);
+    const line = getLine(tr.lineId);
+    const st = line && getStation(line.stations[tr.idx]);
+    if(st) for(const p of tr.riders) st.waiting.push(p);
+    S.trains = S.trains.filter(t=>t.id!==tr.id);
+    S.funds += refund; S.selected=null;
+    toast('已出售列车（返还 '+fmt(refund)+'）'); renderAll(); return;
+  }
+  const st = S.stations.find(s=>s.x===x && s.y===y);
+  if(!st){ toast('这里没有可拆除的设施', true); return; }
+  const refund = Math.round(STATION_COST*0.3);
+  S.stations = S.stations.filter(s=>s.id!==st.id);
+  const broken = [];
+  for(const line of S.lines){
+    line.stations = line.stations.filter(id=>id!==st.id);
+    if(line.stations.length<2) broken.push(line.id);
+  }
+  for(const id of broken){
+    const r2 = S.trains.filter(t=>t.lineId===id).reduce((a,t)=>a+Math.round(TRAIN_TYPES[t.type].cost*0.5),0);
+    S.trains = S.trains.filter(t=>t.lineId!==id);
+    S.funds += r2;
+  }
+  S.funds += refund;
+  if(S.activeLineId && !getLine(S.activeLineId)) S.activeLineId = S.lines.length?S.lines[0].id:null;
+  S.selected = null;
+  markNetworkDirty(); refreshCoverage();
+  toast('已拆除车站（返还 '+fmt(refund)+'）'); renderAll();
+}
+
+function buyTrain(lineId, type, formation){
+  const line = getLine(lineId);
+  if(!line || line.stations.length<2){ toast('线路至少需要 2 个车站', true); return; }
+  const spec = TRAIN_TYPES[type];
+  const cost = Math.round(spec.cost*(1+(formation-1)*0.22));
+  if(S.funds < cost){ toast('资金不足，需要 '+fmt(cost), true); return; }
+  spend(cost);
+  const tr = { id:nextId(), lineId, type, formation, idx:0, dir:1, t:0, dwell:0,
+               riders:[], x:0, y:0, dx:1, dy:0 };
+  S.trains.push(tr);
+  updateTrainPos(tr, line);
+  S.selected = {kind:'train', id:tr.id};
+  toast('已购入 '+spec.name+' ×'+formation+' 编组');
+  renderAll();
+}
+function modifyTrain(trainId, type, formation){
+  const tr = getTrain(trainId);
+  if(!tr) return;
+  const oldCost = Math.round(TRAIN_TYPES[tr.type].cost*(1+(tr.formation-1)*0.22));
+  const newCost = Math.round(TRAIN_TYPES[type].cost*(1+(formation-1)*0.22));
+  const diff = newCost-oldCost;
+  if(diff>0 && S.funds<diff){ toast('资金不足，需要 '+fmt(diff), true); return; }
+  S.funds -= diff;
+  if(diff>0) S.stats.expense += diff;
+  tr.type=type; tr.formation=formation;
+  toast('列车配置已更新'); renderAll();
+}
+function sellTrain(trainId){
+  const tr = getTrain(trainId);
+  if(!tr) return;
+  const refund = Math.round(TRAIN_TYPES[tr.type].cost*(1+(tr.formation-1)*0.22)*0.5);
+  const line = getLine(tr.lineId);
+  const st = line && getStation(line.stations[tr.idx]);
+  if(st) for(const p of tr.riders) st.waiting.push(p);
+  S.trains = S.trains.filter(t=>t.id!==trainId);
+  S.funds += refund; S.selected=null;
+  toast('已出售列车（返还 '+fmt(refund)+'）'); renderAll();
+}
+function demolishStation(){
+  if(!S.selected || S.selected.kind!=='station') return;
+  const st = getStation(S.selected.id);
+  if(st) demolishAt(st.x, st.y);
+}
+
+// ---------- 缩放 ----------
+const canvas = $('map');
+const ctx = canvas.getContext('2d');
+function applyZoom(){
+  S.zoom = clamp(S.zoom, 0.35, 2);
+  canvas.style.width = (CANVAS_W*S.zoom)+'px';
+  canvas.style.height = (CANVAS_H*S.zoom)+'px';
+  $('rng-zoom').value = Math.round(S.zoom*100);
+  $('zoom-val').textContent = Math.round(S.zoom*100)+'%';
+}
+function setZoom(z){ S.zoom=z; applyZoom(); }
+function fitZoom(){
+  const el = $('map-scroll');
+  if(!el.clientWidth || !el.clientHeight) return;
+  const z = Math.min(el.clientWidth/CANVAS_W, el.clientHeight/CANVAS_H);
+  setZoom(clamp(z,0.35,2));
+}
+
+// ---------- 绘制 ----------
+function draw(){
+  ctx.clearRect(0,0,CANVAS_W,CANVAS_H);
+  if(S.terrain) ctx.drawImage(S.terrain,0,0);
+  // 线路
+  for(const line of S.lines){
+    if(line.stations.length<2) continue;
+    ctx.strokeStyle=line.color; ctx.lineWidth=5; ctx.lineCap='round'; ctx.lineJoin='round';
+    ctx.globalAlpha=0.95;
+    ctx.beginPath();
+    const first=getStation(line.stations[0]);
+    if(!first) continue;
+    ctx.moveTo(first.px,first.py);
+    for(let i=1;i<line.stations.length;i++){
+      const st=getStation(line.stations[i]);
+      if(st) ctx.lineTo(st.px,st.py);
+    }
+    if(line.loop) ctx.lineTo(first.px,first.py);
+    ctx.stroke();
+    ctx.globalAlpha=1;
+    ctx.strokeStyle='rgba(255,255,255,.28)'; ctx.lineWidth=1.5; ctx.stroke();
+  }
+  // 规划预览
+  if(S.tool==='line' && S.activeLineId && S.hover){
+    const line=getLine(S.activeLineId);
+    if(line && line.stations.length){
+      const last=getStation(line.stations[line.stations.length-1]);
+      if(last){
+        ctx.strokeStyle=line.color; ctx.lineWidth=3; ctx.setLineDash([6,5]);
+        ctx.globalAlpha=.75;
+        ctx.beginPath(); ctx.moveTo(last.px,last.py);
+        ctx.lineTo(S.hover.x*TILE+TILE/2,S.hover.y*TILE+TILE/2); ctx.stroke();
+        ctx.setLineDash([]); ctx.globalAlpha=1;
+      }
+    }
+  }
+  // 选中站覆盖范围
+  if(S.selected && S.selected.kind==='station'){
+    const st=getStation(S.selected.id);
+    if(st){
+      ctx.fillStyle='rgba(56,189,248,.09)';
+      ctx.strokeStyle='rgba(56,189,248,.5)'; ctx.lineWidth=1;
+      ctx.beginPath(); ctx.arc(st.px,st.py,CATCHMENT*TILE,0,7); ctx.fill(); ctx.stroke();
+    }
+  }
+  // 车站
+  for(const st of S.stations){
+    const serving = S.stationLines.get(st.id) || [];
+    ctx.beginPath(); ctx.arc(st.px,st.py,9,0,7);
+    ctx.fillStyle = serving.length ? serving[0].color : '#94a3b8';
+    ctx.fill(); ctx.lineWidth=2.5; ctx.strokeStyle='#f8fafc'; ctx.stroke();
+    if(serving.length>1){
+      ctx.beginPath(); ctx.arc(st.px,st.py,5,0,7);
+      ctx.fillStyle=serving[1].color; ctx.fill();
+    }
+    if(st.waiting.length){
+      ctx.fillStyle='#fbbf24'; ctx.beginPath();
+      ctx.arc(st.px+9,st.py-9,Math.min(9,5+st.waiting.length*0.3),0,7); ctx.fill();
+      ctx.fillStyle='#0f172a'; ctx.font='bold 9px sans-serif';
+      ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText(String(st.waiting.length),st.px+9,st.py-9);
+    }
+    if(S.selected && S.selected.kind==='station' && S.selected.id===st.id){
+      ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.setLineDash([3,3]);
+      ctx.beginPath(); ctx.arc(st.px,st.py,13,0,7); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+  // 列车
+  for(const tr of S.trains){
+    const line=getLine(tr.lineId);
+    if(!line) continue;
+    ctx.save();
+    ctx.translate(tr.x,tr.y);
+    ctx.rotate(Math.atan2(tr.dy,tr.dx));
+    const len=Math.min(30,8+tr.formation*4);
+    ctx.fillStyle=line.color; ctx.strokeStyle='#f8fafc'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.roundRect(-len/2,-6,len,12,3); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle='rgba(255,255,255,.55)'; ctx.lineWidth=1;
+    for(let i=1;i<tr.formation;i++){
+      const xx=-len/2+i*(len/tr.formation);
+      ctx.beginPath(); ctx.moveTo(xx,-5); ctx.lineTo(xx,5); ctx.stroke();
+    }
+    ctx.fillStyle='#fff'; ctx.globalAlpha=.7;
+    ctx.beginPath(); ctx.arc(len/2-3,0,2,0,7); ctx.fill(); ctx.globalAlpha=1;
+    ctx.restore();
+    if(tr.riders.length){
+      ctx.fillStyle='rgba(15,23,42,.8)'; ctx.beginPath(); ctx.arc(tr.x,tr.y-13,9,0,7); ctx.fill();
+      ctx.fillStyle='#4ade80'; ctx.font='bold 10px sans-serif';
+      ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText(String(tr.riders.length),tr.x,tr.y-13);
+    }
+    if(S.selected && S.selected.kind==='train' && S.selected.id===tr.id){
+      ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.setLineDash([3,3]);
+      ctx.beginPath(); ctx.arc(tr.x,tr.y,17,0,7); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+  if(S.hover){
+    const {x,y}=S.hover;
+    ctx.strokeStyle = S.tool==='bulldoze' ? '#f87171' : '#38bdf8';
+    ctx.lineWidth=2;
+    ctx.strokeRect(x*TILE+1,y*TILE+1,TILE-2,TILE-2);
+  }
+  for(const f of S.floaters){
+    ctx.globalAlpha=clamp(f.life,0,1);
+    ctx.fillStyle=f.color; ctx.font='bold 12px sans-serif'; ctx.textAlign='center';
+    ctx.fillText(f.text,f.x,f.y-(1-f.life)*18);
+    ctx.globalAlpha=1;
+  }
+}
+
+// ---------- UI ----------
+function renderHUD(){
+  $('hud-funds').textContent=fmt(S.funds);
+  $('hud-funds').style.color = S.funds<10000 ? 'var(--red)' : 'var(--gold)';
+  $('hud-waiting').textContent=totalWaiting();
+  $('hud-delivered').textContent=S.stats.delivered;
+  const mins=Math.floor((S.time%120)/120*16*60);
+  $('hud-time').textContent=`第 ${S.day} 天 ${String(8+Math.floor(mins/60)).padStart(2,'0')}:${String(mins%60).padStart(2,'0')}`;
+  $('hud-income').textContent=Math.round(S.stats.income).toLocaleString('zh-CN');
+  $('hud-expense').textContent=Math.round(S.stats.expense).toLocaleString('zh-CN');
+  $('hud-lines').textContent=S.lines.length;
+  $('hud-stations').textContent=S.stations.length;
+  $('hud-trains').textContent=S.trains.length;
+  $('hud-seed').textContent=S.seed;
+}
+function renderLineList(){
+  const box=$('line-list');
+  if(!S.lines.length) box.innerHTML='<div class="dim" style="font-size:11px">暂无线路，点击下方新建</div>';
+  else box.innerHTML=S.lines.map(l=>{
+    const trains=S.trains.filter(t=>t.lineId===l.id).length;
+    return `<div class="line-row ${l.id===S.activeLineId?'active':''}" data-line="${l.id}">
+      <span class="line-dot" style="background:${l.color}"></span>
+      <span>${esc(l.name)}</span><span class="meta">${l.stations.length}站 · ${trains}车</span></div>`;
+  }).join('');
+  $('chk-loop').checked = S.activeLineId ? (getLine(S.activeLineId)?.loop||false) : false;
+  $('btn-delline').disabled = !S.activeLineId;
+  $('btn-undostation').disabled = !S.activeLineId || !getLine(S.activeLineId)?.stations.length;
+}
+function renderInspector(){
+  const box=$('inspector-content');
+  if(!S.selected){
+    box.innerHTML=`<div class="empty-tip">
+      <div class="big">🚇</div><p>欢迎来到地铁大亨！</p>
+      <p class="dim">建站 → 连线 → 买车，开始你的地铁帝国。</p>
+      <p class="dim" style="margin-top:16px">地图 48×32，用下方缩放条调整视野；水域、公园、山区不能设站。</p>
+    </div>`;
+    return;
+  }
+  const sel=S.selected;
+  if(sel.kind==='station'){
+    const st=getStation(sel.id);
+    if(!st){ S.selected=null; return renderInspector(); }
+    const serving=S.stationLines.get(st.id)||[];
+    box.innerHTML=`<div class="card">
+      <h4>🚉 车站资料</h4>
+      <div class="field">
+        <label>车站名称</label>
+        <div class="edit-row">
+          <input type="text" id="edit-station-name" maxlength="20" value="${esc(st.name)}">
+          <button class="mini-btn" data-act="rename-station" style="margin-top:0">保存</button>
+        </div>
+      </div>
+      <div class="kv" style="margin-top:10px"><span>位置</span><b>(${st.x}, ${st.y})</b></div>
+      <div class="kv"><span>候车乘客</span><b>${st.waiting.length} 人</b></div>
+      <div class="kv"><span>地质</span><b>${ZONE_NAMES[S.tiles[tileIdx(st.x,st.y)].type]}</b></div>
+      <div class="kv"><span>服务线路</span><b>${serving.map(l=>esc(l.name)).join('、')||'无'}</b></div>
+      <button class="mini-btn danger" data-act="demolish-station">拆除车站（返还 ${fmt(Math.round(STATION_COST*0.3))}）</button>
+    </div>`;
+  } else if(sel.kind==='line'){
+    const line=getLine(sel.id);
+    if(!line){ S.selected=null; return renderInspector(); }
+    const trains=S.trains.filter(t=>t.lineId===line.id);
+    const typeOpts=Object.entries(TRAIN_TYPES).map(([k,v])=>`<option value="${k}">${v.name} · 容量${v.capacity}/节 · ${fmt(v.cost)}</option>`).join('');
+    box.innerHTML=`
+      <div class="card" style="border-left:4px solid ${line.color}">
+        <h4><span class="line-dot" style="background:${line.color}"></span> ${esc(line.name)}</h4>
+        <div class="kv"><span>车站数</span><b>${line.stations.length}</b></div>
+        <div class="kv"><span>类型</span><b>${line.loop?'环线':'往返线'}</b></div>
+        <div class="kv"><span>列车数</span><b>${trains.length}</b></div>
+      </div>
+      <div class="card">
+        <h4>✏️ 线路资料</h4>
+        <div class="field">
+          <label>线路名称</label>
+          <div class="edit-row">
+            <input type="text" id="edit-line-name" maxlength="20" value="${esc(line.name)}">
+            <button class="mini-btn" data-act="rename-line" style="margin-top:0">保存</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>线路颜色</label>
+          <div class="color-swatches">
+            ${LINE_COLORS.map(c=>`<button class="swatch ${c===line.color?'sel':''}" data-act="set-line-color" data-color="${c}" style="background:${c}" title="${c}"></button>`).join('')}
+          </div>
+          <input type="color" id="edit-line-color" value="${line.color}">
+          <button class="mini-btn" data-act="save-line-color" style="width:100%">应用自定义颜色</button>
+        </div>
+      </div>
+      <div class="card">
+        <h4>🛒 购买列车</h4>
+        <div class="field"><label>车型</label><select id="buy-type">${typeOpts}</select></div>
+        <div class="field">
+          <div class="row"><span>编组数量</span><b id="buy-form-label">3 节</b></div>
+          <input type="range" id="buy-form" min="1" max="6" value="3">
+        </div>
+        <div class="kv" style="margin-top:8px"><span>购车费用</span><b id="buy-cost">${fmt(Math.round(TRAIN_TYPES.metro.cost*1.44))}</b></div>
+        <button class="mini-btn" data-act="buy-train" style="width:100%">确认购买</button>
+      </div>
+      <div class="card">
+        <h4>🚇 在线列车</h4>
+        ${trains.length?trains.map(t=>`<div class="line-row" data-act="select-train" data-id="${t.id}" style="margin-bottom:5px">
+          ${TRAIN_TYPES[t.type].icon} ${TRAIN_TYPES[t.type].name} ×${t.formation}<span class="meta">${t.riders.length}人</span></div>`).join(''):'<div class="dim" style="font-size:11px">暂无列车</div>'}
+      </div>`;
+    const typeSel=$('buy-type'), formRng=$('buy-form');
+    const upd=()=>{
+      const tp=typeSel.value, f=+formRng.value;
+      $('buy-form-label').textContent=f+' 节';
+      $('buy-cost').textContent=fmt(Math.round(TRAIN_TYPES[tp].cost*(1+(f-1)*0.22)));
+    };
+    typeSel.onchange=upd; formRng.oninput=upd;
+  } else if(sel.kind==='train'){
+    const tr=getTrain(sel.id);
+    if(!tr){ S.selected=null; return renderInspector(); }
+    const spec=TRAIN_TYPES[tr.type], line=getLine(tr.lineId), cap=spec.capacity*tr.formation;
+    const typeOpts=Object.entries(TRAIN_TYPES).map(([k,v])=>`<option value="${k}" ${k===tr.type?'selected':''}>${v.name} · ${v.capacity}/节</option>`).join('');
+    box.innerHTML=`
+      <div class="card train-card">
+        <h4>${spec.icon} ${spec.name} <span class="dim" style="font-size:11px">#${tr.id}</span></h4>
+        <div class="kv"><span>所属线路</span><b style="color:${line?line.color:'#fff'}">${line?esc(line.name):'—'}</b></div>
+        <div class="kv"><span>乘客</span><b>${tr.riders.length} / ${cap}</b></div>
+        <div class="kv"><span>速度</span><b>${spec.speed.toFixed(2)} 格/秒</b></div>
+        <div class="kv"><span>单节载客</span><b>${spec.capacity} 人</b></div>
+      </div>
+      <div class="card">
+        <h4>⚙️ 参数调整</h4>
+        <div class="field"><label>车型</label><select id="mod-type">${typeOpts}</select></div>
+        <div class="field">
+          <div class="row"><span>编组数量</span><b id="mod-form-label">${tr.formation} 节</b></div>
+          <input type="range" id="mod-form" min="1" max="6" value="${tr.formation}">
+        </div>
+        <div class="kv" style="margin-top:8px"><span>差额</span><b id="mod-diff">—</b></div>
+        <button class="mini-btn" data-act="modify-train" style="width:100%">应用配置</button>
+      </div>
+      <button class="mini-btn danger" data-act="sell-train" style="width:100%">出售列车（返还约 ${fmt(Math.round(spec.cost*(1+(tr.formation-1)*0.22)*0.5))}）</button>`;
+    const typeSel=$('mod-type'), formRng=$('mod-form');
+    const upd=()=>{
+      const tp=typeSel.value, f=+formRng.value;
+      $('mod-form-label').textContent=f+' 节';
+      const oldCost=Math.round(spec.cost*(1+(tr.formation-1)*0.22));
+      const newCost=Math.round(TRAIN_TYPES[tp].cost*(1+(f-1)*0.22));
+      const d=newCost-oldCost;
+      $('mod-diff').textContent = d>0?'−'+fmt(d):d<0?'+'+fmt(-d):'¥0';
+      $('mod-diff').style.color = d>0?'var(--red)':'var(--green)';
+    };
+    typeSel.onchange=upd; formRng.oninput=upd;
+  }
+}
+function renderAll(){ renderHUD(); renderLineList(); renderInspector(); }
+
+// ---------- 存档 ----------
+function serializeState(){
+  return {
+    version: SAVE_VERSION,
+    funds: S.funds,
+    tiles: S.tiles.map(t=>({type:t.type,size:t.size})),
+    stations: S.stations.map(s=>({id:s.id,x:s.x,y:s.y,name:s.name,waiting:s.waiting})),
+    lines: S.lines.map(l=>({id:l.id,color:l.color,name:l.name,stations:l.stations.slice(),loop:l.loop})),
+    trains: S.trains.map(t=>({id:t.id,lineId:t.lineId,type:t.type,formation:t.formation,idx:t.idx,dir:t.dir,t:t.t,dwell:t.dwell,riders:t.riders,x:t.x,y:t.y,dx:t.dx,dy:t.dy})),
+    settings: {...S.settings}, stats: {...S.stats},
+    time: S.time, day: S.day, nextId: S.nextId, zoom: S.zoom,
+    spawnAcc: S.spawnAcc, autoSave: S.autoSave, seed: S.seed, customTerrain: S.customTerrain
+  };
+}
+function loadState(data){
+  if(!data || data.version!==SAVE_VERSION) throw new Error('存档版本不兼容');
+  if(!Array.isArray(data.tiles) || data.tiles.length!==MAP_W*MAP_H) throw new Error('地图数据无效');
+  const f = freshState();
+  f.funds = Number(data.funds)||0;
+  f.tiles = data.tiles.map(t=>({type:t.type,size:t.size,acc:0,stationId:null}));
+  f.stations = (data.stations||[]).map(s=>({...s,px:s.x*TILE+TILE/2,py:s.y*TILE+TILE/2,waiting:s.waiting||[]}));
+  f.lines = (data.lines||[]).map(l=>({...l,stations:l.stations.slice()}));
+  f.trains = (data.trains||[]).map(t=>({...t,riders:t.riders||[]}));
+  f.settings = {...f.settings,...data.settings};
+  f.stats = {...f.stats,...data.stats};
+  f.time = Number(data.time)||0;
+  f.day = Number(data.day)||1;
+  f.nextId = Number(data.nextId)||1;
+  f.zoom = Number(data.zoom)||1;
+  f.spawnAcc = Number(data.spawnAcc)||0;
+  f.seed = (Number.isInteger(data.seed) && data.seed>=1 && data.seed<=SEED_MAX) ? data.seed : randomSeed();
+  f.autoSave = data.autoSave!==false;
+  f.customTerrain = !!data.customTerrain;
+  f.activeLineId = f.lines.length?f.lines[0].id:null;
+  f.selected = null;
+  S = f;
+  buildTerrainCanvas();
+  refreshCoverage();
+  markNetworkDirty();
+  applyZoom();
+  syncSettingsUI();
+  $('gameover').classList.add('hidden');
+  $('btn-pause').textContent='⏸ 暂停';
+  renderAll();
+}
+function syncSettingsUI(){
+  $('sel-speed').value=String(S.settings.speed);
+  $('chk-autosave').checked=S.autoSave;
+  $('inp-seed').value=S.seed;
+  $('seed-status').textContent = S.customTerrain
+    ? '自定义地形（基于种子 '+S.seed+'）'
+    : '当前地图种子：'+S.seed;
+}
+function autosave(manual=false){
+  if(!S.autoSave && !manual) return;
+  try{
+    localStorage.setItem(SAVE_KEY, JSON.stringify(serializeState()));
+    const d=new Date();
+    $('save-status').textContent='自动保存：'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+':'+String(d.getSeconds()).padStart(2,'0');
+  }catch(e){
+    $('save-status').textContent='自动保存失败：存储空间不足';
+  }
+}
+function exportSave(){
+  try{
+    const blob=new Blob([JSON.stringify(serializeState(),null,2)],{type:'application/json'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    const d=new Date();
+    const stamp=d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')+'_'+String(d.getHours()).padStart(2,'0')+String(d.getMinutes()).padStart(2,'0');
+    a.href=url; a.download='地铁大亨_'+stamp+'.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    toast('存档已导出');
+  }catch(e){ toast('导出失败：'+e.message,true); }
+}
+function importSave(file){
+  const reader=new FileReader();
+  reader.onload=()=>{
+    try{
+      loadState(JSON.parse(reader.result));
+      toast('存档导入成功');
+      autosave();
+    }catch(e){ toast('存档无效：'+e.message,true); }
+  };
+  reader.onerror=()=>toast('读取文件失败',true);
+  reader.readAsText(file);
+}
+function importCustomTerrain(file){
+  const reader=new FileReader();
+  reader.onload=()=>{
+    try{
+      const d=JSON.parse(reader.result);
+      if(d.format!=='metroTycoon_custom_terrain'||d.version!==1) throw new Error('不是有效的自定义地形文件');
+      if(!Array.isArray(d.tiles)||d.tiles.length!==MAP_W*MAP_H) throw new Error('地形数据损坏');
+      if(!confirm('导入自定义地形并重置当前进度？当前车站、线路和列车将全部清空。')) return;
+      const baseSeed = (Number.isInteger(d.seed)&&d.seed>=1&&d.seed<=SEED_MAX)?d.seed:randomSeed();
+      const z = S.zoom;
+      newGame(baseSeed);
+      S.zoom = z; applyZoom();
+      S.tiles = d.tiles.map(t=>({type:t.type,size:t.size,acc:0,stationId:null}));
+      S.customTerrain = true;
+      const st = d.settings||{};
+      S.settings.fare   = clamp(+st.fare||1, 0.5, 3);
+      S.settings.demand = clamp(+st.demand||1, 0.2, 3);
+      S.settings.opcost = clamp(+st.opcost||1, 0.5, 2);
+      buildTerrainCanvas();
+      refreshCoverage();
+      markNetworkDirty();
+      syncSettingsUI();
+      renderAll();
+      autosave();
+      status('已导入自定义地形，运营参数：票价 '+S.settings.fare.toFixed(1)+'× / 客流 '+S.settings.demand.toFixed(1)+'× / 成本 '+S.settings.opcost.toFixed(1)+'×');
+      toast('自定义地形已导入并开局');
+    }catch(e){ toast('导入失败：'+e.message,true); }
+  };
+  reader.onerror=()=>toast('读取文件失败',true);
+  reader.readAsText(file);
+}
+
+// ---------- 输入 ----------
+function canvasPos(e){
+  const r=canvas.getBoundingClientRect();
+  return {
+    x: Math.floor((e.clientX-r.left)*(CANVAS_W/r.width)/TILE),
+    y: Math.floor((e.clientY-r.top)*(CANVAS_H/r.height)/TILE)
+  };
+}
+canvas.addEventListener('mousemove', e=>{
+  const p=canvasPos(e);
+  S.hover = inMap(p.x,p.y)?p:null;
+  const tip=$('hover-tip');
+  if(S.hover){
+    const t=S.tiles[tileIdx(p.x,p.y)];
+    const st=S.stations.find(s=>s.x===p.x && s.y===p.y);
+    let txt=`(${p.x}, ${p.y}) ${ZONE_NAMES[t.type]} · 轨道 ¥${TRACK_COST[t.type]}/格`;
+    if(t.size) txt+=` · 规模 ${t.size}`;
+    if(st) txt+=` · ${st.name} · 候车 ${st.waiting.length}`;
+    if(S.tool==='line' && S.activeLineId && st){
+      const line=getLine(S.activeLineId);
+      if(line && line.stations.length){
+        const last=getStation(line.stations[line.stations.length-1]);
+        if(last) txt+=` · 铺设约 ${fmt(trackSegmentCost(last,st))}`;
+      }
+    }
+    tip.textContent=txt; tip.style.display='block';
+    const wrap=$('map-wrap').getBoundingClientRect();
+    tip.style.left=(e.clientX-wrap.left+14)+'px';
+    tip.style.top=(e.clientY-wrap.top+14)+'px';
+  } else tip.style.display='none';
+});
+canvas.addEventListener('mouseleave', ()=>{ S.hover=null; $('hover-tip').style.display='none'; });
+canvas.addEventListener('click', e=>{
+  if(S.gameover) return;
+  const p=canvasPos(e);
+  if(!inMap(p.x,p.y)) return;
+  const st=S.stations.find(s=>s.x===p.x && s.y===p.y);
+  if(S.tool==='station'){ buildStation(p.x,p.y); return; }
+  if(S.tool==='bulldoze'){ demolishAt(p.x,p.y); return; }
+  if(S.tool==='line'){
+    if(st) addStationToLine(st.id); else toast('请点击一个车站',true);
+    return;
+  }
+  const tr=S.trains.find(t=>Math.hypot(t.x-(p.x*TILE+TILE/2),t.y-(p.y*TILE+TILE/2))<TILE*0.6);
+  if(tr){ S.selected={kind:'train',id:tr.id}; renderAll(); return; }
+  if(st){ S.selected={kind:'station',id:st.id}; renderAll(); return; }
+  S.selected=null; renderAll();
+});
+canvas.addEventListener('contextmenu', e=>{ e.preventDefault(); S.tool='select'; syncToolButtons(); status('已切换到选择工具'); });
+
+document.querySelectorAll('.tool').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    document.querySelectorAll('.tool').forEach(b=>b.classList.remove('active'));
+    btn.classList.add('active');
+    S.tool=btn.dataset.tool;
+    status('当前工具：'+btn.textContent.trim());
+  });
+});
+function syncToolButtons(){
+  document.querySelectorAll('.tool').forEach(b=>b.classList.toggle('active',b.dataset.tool===S.tool));
+}
+$('line-list').addEventListener('click', e=>{
+  const row=e.target.closest('[data-line]');
+  if(!row) return;
+  S.activeLineId=+row.dataset.line;
+  S.selected={kind:'line',id:S.activeLineId};
+  renderAll();
+});
+$('btn-addline').onclick=()=>{ createLine(); toast('已创建新线路'); };
+$('btn-delline').onclick=deleteLine;
+$('btn-undostation').onclick=()=>{
+  const line=getLine(S.activeLineId);
+  if(!line||!line.stations.length) return;
+  line.stations.pop(); markNetworkDirty();
+  toast('已移除最后一站'); renderAll();
+};
+$('chk-loop').onchange=e=>{
+  const line=getLine(S.activeLineId);
+  if(line){ line.loop=e.target.checked; markNetworkDirty(); renderAll(); }
+};
+$('sel-speed').onchange=e=>{ S.settings.speed=+e.target.value; };
+$('btn-pause').onclick=()=>{
+  S.paused=!S.paused;
+  $('btn-pause').textContent=S.paused?'▶ 继续':'⏸ 暂停';
+  status(S.paused?'模拟已暂停':'模拟继续');
+};
+$('btn-newmap').onclick=()=>{
+  if(!confirm('生成新地图？当前进度将丢失。')) return;
+  const s=randomSeed();
+  newGame(s); toast('已生成新地图，种子 '+s);
+};
+$('btn-restart').onclick=()=>{ newGame(S.seed); toast('已重新开始'); };
+$('btn-seed-gen').onclick=()=>{
+  const v=Number($('inp-seed').value);
+  if(!Number.isInteger(v)||v<1||v>SEED_MAX){ toast('种子必须是 1 – 99,999,999 的整数',true); return; }
+  if(!confirm('生成种子 '+v+' 的地图？当前进度将丢失。')) return;
+  newGame(v);
+  toast('已生成种子 '+v+' 的地图');
+};
+$('btn-seed-random').onclick=()=>{
+  const v=randomSeed();
+  if(!confirm('生成随机种子 '+v+' 的地图？当前进度将丢失。')) return;
+  newGame(v);
+  toast('随机种子：'+v);
+};
+$('btn-help').onclick=()=>$('modal-help').classList.remove('hidden');
+$('btn-closehelp').onclick=()=>$('modal-help').classList.add('hidden');
+$('btn-helpok').onclick=()=>$('modal-help').classList.add('hidden');
+$('btn-open-preview').onclick=()=>{
+  window.open('seed-preview.html?seed='+S.seed, '_blank', 'noopener');
+};
+$('btn-open-editor').onclick=()=>{
+  window.open('terrain-editor.html?seed='+S.seed, '_blank', 'noopener');
+};
+
+$('btn-zoomin').onclick=()=>setZoom(S.zoom*1.25);
+$('btn-zoomout').onclick=()=>setZoom(S.zoom/1.25);
+$('rng-zoom').oninput=e=>setZoom(+e.target.value/100);
+$('btn-zoomfit').onclick=fitZoom;
+
+$('btn-export').onclick=exportSave;
+$('btn-import').onclick=()=>$('file-import').click();
+$('file-import').onchange=e=>{
+  const file=e.target.files[0];
+  if(file) importSave(file);
+  e.target.value='';
+};
+$('btn-import-terrain').onclick=()=>$('file-terrain').click();
+$('file-terrain').onchange=e=>{
+  const file=e.target.files[0];
+  if(file) importCustomTerrain(file);
+  e.target.value='';
+};
+$('chk-autosave').onchange=e=>{
+  S.autoSave=e.target.checked;
+  toast(S.autoSave?'自动保存已开启':'自动保存已关闭');
+  if(S.autoSave) autosave();
+};
+window.addEventListener('beforeunload', ()=>autosave());
+
+$('inspector-content').addEventListener('click', e=>{
+  const el=e.target.closest('[data-act]');
+  if(!el) return;
+  const act=el.dataset.act;
+  if(act==='buy-train') buyTrain(S.activeLineId,$('buy-type').value,+$('buy-form').value);
+  else if(act==='modify-train') modifyTrain(S.selected.id,$('mod-type').value,+$('mod-form').value);
+  else if(act==='sell-train') sellTrain(S.selected.id);
+  else if(act==='demolish-station') demolishStation();
+  else if(act==='select-train'){ S.selected={kind:'train',id:+el.dataset.id}; renderAll(); }
+  else if(act==='rename-station'){
+    const st = S.selected && S.selected.kind==='station' ? getStation(S.selected.id) : null;
+    if(!st) return;
+    const v = $('edit-station-name').value.trim().slice(0,20);
+    if(!v){ toast('名称不能为空',true); return; }
+    st.name = v; toast('车站已重命名'); renderAll();
+  }
+  else if(act==='rename-line'){
+    const line = S.selected && S.selected.kind==='line' ? getLine(S.selected.id) : null;
+    if(!line) return;
+    const v = $('edit-line-name').value.trim().slice(0,20);
+    if(!v){ toast('名称不能为空',true); return; }
+    line.name = v; toast('线路已重命名'); renderAll();
+  }
+  else if(act==='set-line-color' || act==='save-line-color'){
+    const line = S.selected && S.selected.kind==='line' ? getLine(S.selected.id) : null;
+    if(!line) return;
+    const v = act==='set-line-color' ? el.dataset.color : $('edit-line-color').value;
+    if(!/^#[0-9a-fA-F]{6}$/.test(v)){ toast('颜色格式无效',true); return; }
+    line.color = v; toast('线路颜色已更新'); renderAll();
+  }
+});
+document.addEventListener('keydown', e=>{
+  if(e.target.tagName==='INPUT'||e.target.tagName==='SELECT') return;
+  if(e.code==='Space'){ e.preventDefault(); $('btn-pause').click(); }
+  if(e.key==='1') document.querySelector('[data-tool=select]').click();
+  if(e.key==='2') document.querySelector('[data-tool=station]').click();
+  if(e.key==='3') document.querySelector('[data-tool=line]').click();
+  if(e.key==='4') document.querySelector('[data-tool=bulldoze]').click();
+  if(e.key==='Escape'){ S.selected=null; S.tool='select'; syncToolButtons(); renderAll(); }
+});
+
+// ---------- 主循环 ----------
+let lastTime=performance.now();
+function loop(now){
+  const dt=Math.min((now-lastTime)/1000,0.08);
+  lastTime=now;
+  if(!S.paused && !S.gameover) update(dt*S.settings.speed);
+  draw();
+  loop._acc=(loop._acc||0)+dt;
+  if(loop._acc>0.15){ loop._acc=0; renderHUD(); }
+  requestAnimationFrame(loop);
+}
+
+function newGame(seed){
+  S=freshState();
+  S.seed = (Number.isInteger(seed) && seed>=1 && seed<=SEED_MAX) ? seed : randomSeed();
+  generateMap();
+  refreshCoverage();
+  markNetworkDirty();
+  S.zoom = 0.5;
+  applyZoom();
+  syncSettingsUI();
+  renderAll();
+  autosave();
+}
+
+function init(){
+  S=freshState();
+  let restored=false;
+  try{
+    const raw=localStorage.getItem(SAVE_KEY);
+    if(raw){ loadState(JSON.parse(raw)); restored=true; }
+  }catch(e){ /* 存档损坏则开新图 */ }
+  if(!restored) newGame();
+  $('gameover').classList.add('hidden');
+  $('btn-pause').textContent='⏸ 暂停';
+  syncToolButtons();
+  requestAnimationFrame(()=>{
+    if(restored) applyZoom(); else setZoom(0.5);
+  });
+  if(restored) toast('已自动恢复上次存档');
+}
+
+setInterval(()=>autosave(), 15000);
+init();
+requestAnimationFrame(loop);
