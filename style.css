@@ -198,8 +198,12 @@ input[type=color] {
 }
 .modal-box {
   background: var(--panel); border: 1px solid var(--accent); border-radius: 12px;
-  padding: 30px 36px; max-width: 660px; line-height: 1.75; position: relative; font-size: 14px;
+  padding: 30px 36px; max-width: 660px; max-height: 88vh; overflow-y: auto;
+  overscroll-behavior: contain; line-height: 1.75; position: relative; font-size: 14px;
 }
+.modal-box::-webkit-scrollbar { width: 10px; }
+.modal-box::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; }
+.modal-box::-webkit-scrollbar-track { background: var(--panel); }
 .modal-box h2 { margin-bottom: 16px; color: var(--accent); }
 .modal-box ol { margin-left: 20px; margin-bottom: 16px; }
 .modal-box li { margin-bottom: 8px; }

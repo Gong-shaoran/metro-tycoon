@@ -1197,6 +1197,10 @@ $('btn-achievements').onclick=()=>{
 };
 $('btn-closeach').onclick=()=>$('modal-achievements').classList.add('hidden');
 $('btn-achok').onclick=()=>$('modal-achievements').classList.add('hidden');
+['modal-help','modal-achievements'].forEach(id=>{
+  const m=$(id);
+  m.addEventListener('click', e=>{ if(e.target===m) m.classList.add('hidden'); });
+});
 $('btn-open-preview').onclick=()=>{
   window.open('seed-preview.html?seed='+S.seed, '_blank', 'noopener');
 };
