@@ -1402,6 +1402,7 @@ function newGame(seed){
   applyZoom();
   syncSettingsUI();
   syncPauseButton();
+  $('gameover').classList.add('hidden');
   renderAll();
   autosave();
   status('新地图已就绪并暂停 · 点击「▶ 继续」开始运营');
