@@ -14,18 +14,19 @@
       <div class="hud-item"><span class="lbl">资金</span><span class="val" id="hud-funds">¥85,000</span></div>
       <div class="hud-item"><span class="lbl">候车</span><span class="val" id="hud-waiting">0</span></div>
       <div class="hud-item"><span class="lbl">已送达</span><span class="val" id="hud-delivered">0</span></div>
-      <div class="hud-item"><span class="lbl">时间</span><span class="val" id="hud-time">第 1 天 08:00</span></div>
+      <div class="hud-item"><span class="lbl">时间</span><span class="val" id="hud-time">第 1 年 1 月 1 天 08:00</span></div>
     </div>
     <div class="top-actions">
-      <button id="btn-pause" class="btn">⏸ 暂停</button>
+      <button id="btn-pause" class="btn">▶ 继续</button>
       <select id="sel-speed" class="sel" title="模拟速度">
-        <option value="1">1× 速度</option>
-        <option value="2" selected>2× 速度</option>
+        <option value="1" selected>1× 速度</option>
+        <option value="2">2× 速度</option>
         <option value="4">4× 速度</option>
         <option value="8">8× 速度</option>
       </select>
       <button id="btn-newmap" class="btn">🗺 新地图</button>
       <button id="btn-help" class="btn">❓ 帮助</button>
+      <button id="btn-achievements" class="btn">🏆 成就</button>
     </div>
   </header>
 
@@ -120,15 +121,27 @@
       <li><b>地图种子：</b>每张地图由 1–99,999,999 的种子唯一决定。输入种子点「生成」即可复现同一张地图；「新地图」会生成新种子。</li>
       <li><b>自定义：</b>在详情面板中可修改<b>线路名称</b>、<b>线路颜色</b>和<b>车站名称</b>，修改会随存档一起保存。</li>
       <li><b>轨道造价：</b>不同区域造价不同——住宅 ¥200/格、商业 ¥260/格、工业 ¥300/格、公园 ¥380/格、水域 ¥600/格、<b>山区 ¥520/格</b>，按线路实际经过的地块计费。</li>
+      <li><b>维修费用：</b>每 2 天为一个月，每月按线路经过的地块收取轨道维修费（水域 ¥120/格最贵、山区 ¥80、其余 ¥20–40）；每年（12 个月）再按车型和编组收取列车维护费。</li>
       <li><b>划线：</b>选择「规划线路」，先新建线路，再依次点击车站连接成线。勾选「闭环线路」可形成环线，鼠标悬停可预览造价。</li>
       <li><b>购车：</b>用「选择」工具点选线路，在右侧购买列车。可设置<b>车型</b>与<b>编组数量</b>，参数随时可改造。</li>
-      <li><b>地图与缩放：</b>地图为 48×32（原来的 4 倍）。用地图下方的 <b>＋ / −</b> 按钮、滑动条或「适应」调整缩放；拖动滚动条平移地图。</li>
+      <li><b>地图与缩放：</b>地图为 48×32（原来的 4 倍）。用地图下方的 <b>＋ / −</b> 按钮、滑动条或「适应」调整缩放；拖动滚动条平移地图。新地图生成后默认暂停，需手动点击「▶ 继续」开始。</li>
       <li><b>存档：</b>可导出/导入 JSON 存档；自动保存默认开启，数据写入浏览器本地，刷新后自动恢复。</li>
+      <li><b>成就：</b>点击右上角「🏆 成就」查看挑战目标，达成后自动解锁并提示，解锁记录随存档保存。</li>
       <li><b>自定义地形：</b><button id="btn-open-editor" class="btn small" style="margin:0 4px">🛠️ 打开自定义地形工具</button>在种子地形上涂抹修改，调整运营参数并导出；导出的地形可在「存档管理」中导入开局。</li>
       <li><b>种子预览：</b><button id="btn-open-preview" class="btn small" style="margin:0 4px">🔍 打开地图种子预览工具</button>输入任意种子即可查看对应地形（与游戏共用同一生成算法）。</li>
     </ol>
     <p class="dim">提示：连接住宅区与商业区/工业区可获得最大客流；跨山区/河流的造价更高。运营参数已移至自定义地形工具，用种子生成的地图参数均为 1.0。</p>
     <button id="btn-helpok" class="btn primary">明白了</button>
+  </div>
+</div>
+
+<div id="modal-achievements" class="modal hidden">
+  <div class="modal-box" style="max-width:720px">
+    <button id="btn-closeach" class="modal-x">✕</button>
+    <h2>🏆 成就</h2>
+    <div id="ach-list" class="ach-list"></div>
+    <p class="dim" id="ach-summary" style="margin-top:14px"></p>
+    <button id="btn-achok" class="btn primary" style="margin-top:12px">关闭</button>
   </div>
 </div>
 

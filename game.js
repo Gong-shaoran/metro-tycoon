@@ -16,6 +16,9 @@ const CATCHMENT = 3.2;
 const DWELL_TIME = 1.6;
 const SAVE_KEY = 'metroTycoon_save_v3';
 const SAVE_VERSION = 3;
+const DAY_SECONDS = 120;
+const MONTH_DAYS = 2;
+const YEAR_MONTHS = 12;
 
 const TRACK_COST = {
   residential: 200, commercial: 260, industrial: 300,
@@ -23,10 +26,41 @@ const TRACK_COST = {
 };
 const LINE_COLORS = ['#ef4444','#3b82f6','#10b981','#f59e0b','#8b5cf6','#ec4899','#06b6d4','#84cc16','#f97316','#14b8a6'];
 const TRAIN_TYPES = {
-  light:   { name:'小型轻轨', capacity:40, speed:1.45, cost:6000,  opcost:0.9, icon:'🚃' },
-  metro:   { name:'标准地铁', capacity:80, speed:1.15, cost:11000, opcost:1.5, icon:'🚇' },
-  express: { name:'高速快线', capacity:60, speed:1.95, cost:17000, opcost:2.2, icon:'🚄' },
+  light:   { name:'小型轻轨', capacity:40, speed:1.45, cost:6000,  opcost:0.9, icon:'🚃', maint:800 },
+  metro:   { name:'标准地铁', capacity:80, speed:1.15, cost:11000, opcost:1.5, icon:'🚇', maint:1500 },
+  express: { name:'高速快线', capacity:60, speed:1.95, cost:17000, opcost:2.2, icon:'🚄', maint:2400 },
 };
+// 每月每格轨道维修费：水域最贵，山区其次，其余较低
+const TRACK_MAINT = {
+  water:120, mountain:80, park:40, industrial:30, commercial:25, residential:20
+};
+const ACHIEVEMENTS = [
+  { id:'first_line', icon:'🚇', name:'初次通车', desc:'建成一条至少 2 站且配有列车的线路',
+    check:()=>S.lines.some(l=>l.stations.length>=2 && S.trains.some(t=>t.lineId===l.id)) },
+  { id:'ten_stations', icon:'🚉', name:'十站网络', desc:'全网车站数达到 10 座',
+    prog:()=>S.stations.length+'/10', check:()=>S.stations.length>=10 },
+  { id:'hundred', icon:'🧳', name:'百人通勤', desc:'累计送达 100 名乘客',
+    prog:()=>S.stats.delivered+'/100', check:()=>S.stats.delivered>=100 },
+  { id:'loop_master', icon:'🔄', name:'环线大师', desc:'一条闭环线路（≥3 站）投入列车运营',
+    check:()=>S.lines.some(l=>l.loop && l.stations.length>=3 && S.trains.some(t=>t.lineId===l.id)) },
+  { id:'hub', icon:'🔀', name:'换乘枢纽', desc:'让一座车站同时被 3 条线路服务',
+    prog:()=>Math.max(0,...[...S.stationLines.values()].map(v=>v.length))+'/3',
+    check:()=>[...S.stationLines.values()].some(v=>v.length>=3) },
+  { id:'mountain', icon:'⛰️', name:'山地征服者', desc:'轨道累计穿过山区 20 格',
+    prog:()=>(getTrackStats().counts.mountain||0)+'/20', check:()=>getTrackStats().counts.mountain>=20 },
+  { id:'river', icon:'🌊', name:'跨河先锋', desc:'轨道累计穿过水域 15 格',
+    prog:()=>(getTrackStats().counts.water||0)+'/15', check:()=>getTrackStats().counts.water>=15 },
+  { id:'thousand', icon:'🏙️', name:'千人通勤', desc:'累计送达 1000 名乘客（较难）',
+    prog:()=>S.stats.delivered+'/1000', check:()=>S.stats.delivered>=1000 },
+  { id:'millionaire', icon:'💰', name:'百万富翁', desc:'资金达到 ¥1,000,000（较难）',
+    prog:()=>fmt(S.funds)+' / ¥1,000,000', check:()=>S.funds>=1000000 },
+  { id:'fleet', icon:'🚄', name:'车队规模', desc:'同时运营 10 列列车（较难）',
+    prog:()=>S.trains.length+'/10', check:()=>S.trains.length>=10 },
+  { id:'full_load', icon:'👥', name:'满载而归', desc:'任意列车载客达到满载容量',
+    check:()=>S.trains.some(t=>t.riders.length>=TRAIN_TYPES[t.type].capacity*t.formation) },
+  { id:'survivor', icon:'📅', name:'长治久安', desc:'安全运营满一年且未破产',
+    prog:()=>(S.year-1)+'/1 年', check:()=>S.year>=2 && !S.gameover },
+];
 const ZONE_COLORS = TERRAIN.ZONE_COLORS;
 const ZONE_NAMES = TERRAIN.ZONE_NAMES;
 const BUILDABLE = TERRAIN.BUILDABLE;
@@ -40,9 +74,10 @@ function freshState() {
     connected: [], connectedByType: {residential:[],commercial:[],industrial:[]},
     prefix: [], totalWeight: 0, spawnAcc: 0,
     stationLines: new Map(),
-    settings: { speed: 2, fare: 1, demand: 1, opcost: 1 },
+    settings: { speed: 1, fare: 1, demand: 1, opcost: 1 },
     stats: { income: 0, expense: 0, delivered: 0 },
-    time: 0, day: 1, paused: false,
+    time: 0, day: 1, month: 1, year: 1, lastMonthIdx: 0, lastYearIdx: 0, paused: false,
+    achievements: [], trackStatsDirty: true, trackStats: null,
     tool: 'select', activeLineId: null, selected: null, hover: null,
     adjDirty: true, adj: new Map(), routeCache: new Map(),
     floaters: [], nextId: 1, gameover: false,
@@ -163,7 +198,7 @@ class MinHeap {
   }
 }
 
-function markNetworkDirty(){ S.adjDirty = true; }
+function markNetworkDirty(){ S.adjDirty = true; S.trackStatsDirty = true; }
 
 function rebuildNetworkCache(){
   S.stationLines = new Map();
@@ -366,15 +401,46 @@ function moveTrains(dt){
 }
 function update(dt){
   S.time += dt;
-  S.day = Math.floor(S.time/120)+1;
+  const totalDays = Math.floor(S.time/DAY_SECONDS);
+  S.day = (totalDays%MONTH_DAYS)+1;
+  const monthIdx = Math.floor(totalDays/MONTH_DAYS);
+  const yearIdx = Math.floor(monthIdx/YEAR_MONTHS);
   generatePassengers(dt);
   moveTrains(dt);
   let op = 0;
   for(const tr of S.trains) op += TRAIN_TYPES[tr.type].opcost*tr.formation*S.settings.opcost*dt*0.68;
   if(op>0) spend(op);
+  if(monthIdx > S.lastMonthIdx){
+    S.lastMonthIdx = monthIdx;
+    S.month = (monthIdx%YEAR_MONTHS)+1;
+    const fee = getTrackStats().monthly;
+    if(fee>0){ spend(fee); toast('月度轨道维修费 −'+fmt(fee)); }
+  }
+  if(yearIdx > S.lastYearIdx){
+    S.lastYearIdx = yearIdx;
+    S.year = yearIdx+1;
+    const fee = trainMaintYearly();
+    if(fee>0){ spend(fee); toast('年度车辆维护费 −'+fmt(fee)); }
+  }
   for(let i=S.floaters.length-1;i>=0;i--){
     S.floaters[i].life -= dt*0.7;
     if(S.floaters[i].life<=0) S.floaters.splice(i,1);
+  }
+}
+
+function checkAchievements(){
+  if(!S.achievements) S.achievements=[];
+  const unlocked=[];
+  for(const a of ACHIEVEMENTS){
+    if(S.achievements.includes(a.id)) continue;
+    let done=false;
+    try{ done=!!a.check(); }catch(e){ done=false; }
+    if(done){ S.achievements.push(a.id); unlocked.push(a.name); }
+  }
+  if(unlocked.length){
+    toast('🏆 解锁成就：'+unlocked.join('、'));
+    status('成就已解锁：'+unlocked.join('、'));
+    renderAchievements();
   }
 }
 
@@ -390,6 +456,39 @@ function trackSegmentCost(a, b){
     cost += TRACK_COST[t.type] || 200;
   }
   return Math.round(cost);
+}
+
+function getTrackStats(){
+  if(!S.trackStatsDirty && S.trackStats) return S.trackStats;
+  const counts = {water:0,mountain:0,park:0,industrial:0,commercial:0,residential:0};
+  let total = 0;
+  const addSegment = (a,b)=>{
+    if(!a||!b) return;
+    const dx=b.x-a.x, dy=b.y-a.y;
+    const n = Math.max(Math.abs(dx),Math.abs(dy),1);
+    for(let i=0;i<=n;i++){
+      const x=clamp(Math.round(a.x+dx*i/n),0,MAP_W-1);
+      const y=clamp(Math.round(a.y+dy*i/n),0,MAP_H-1);
+      const t=S.tiles[tileIdx(x,y)];
+      if(counts[t.type]!==undefined){ counts[t.type]++; total++; }
+    }
+  };
+  for(const line of S.lines){
+    const sts=line.stations;
+    if(sts.length<2) continue;
+    for(let i=0;i<sts.length;i++){
+      if(!line.loop && i===sts.length-1) break;
+      addSegment(getStation(sts[i]),getStation(sts[(i+1)%sts.length]));
+    }
+  }
+  let monthly=0;
+  for(const k in counts) monthly += counts[k]*TRACK_MAINT[k];
+  S.trackStats={counts,total,monthly};
+  S.trackStatsDirty=false;
+  return S.trackStats;
+}
+function trainMaintYearly(){
+  return S.trains.reduce((a,t)=>a+TRAIN_TYPES[t.type].maint*t.formation,0);
 }
 
 function buildStation(x,y){
@@ -677,13 +776,33 @@ function draw(){
 }
 
 // ---------- UI ----------
+function renderAchievements(){
+  const box=$('ach-list');
+  if(!box) return;
+  if(!S.achievements) S.achievements=[];
+  box.innerHTML=ACHIEVEMENTS.map(a=>{
+    const done=S.achievements.includes(a.id);
+    let prog='';
+    try{ if(!done && a.prog) prog=a.prog(); }catch(e){}
+    return `<div class="ach-item ${done?'done':''}">
+      <span class="ach-icon">${a.icon}</span>
+      <div class="ach-body">
+        <div class="ach-name">${a.name}${done?' ✓':''}</div>
+        <div class="ach-desc">${a.desc}</div>
+        <div class="ach-prog">${done?'已解锁':(prog||'未解锁')}</div>
+      </div>
+    </div>`;
+  }).join('');
+  $('ach-summary').textContent=`已解锁 ${S.achievements.length} / ${ACHIEVEMENTS.length} 项成就`;
+}
+
 function renderHUD(){
   $('hud-funds').textContent=fmt(S.funds);
   $('hud-funds').style.color = S.funds<10000 ? 'var(--red)' : 'var(--gold)';
   $('hud-waiting').textContent=totalWaiting();
   $('hud-delivered').textContent=S.stats.delivered;
   const mins=Math.floor((S.time%120)/120*16*60);
-  $('hud-time').textContent=`第 ${S.day} 天 ${String(8+Math.floor(mins/60)).padStart(2,'0')}:${String(mins%60).padStart(2,'0')}`;
+  $('hud-time').textContent=`第 ${S.year} 年 ${S.month} 月 ${S.day} 天 ${String(8+Math.floor(mins/60)).padStart(2,'0')}:${String(mins%60).padStart(2,'0')}`;
   $('hud-income').textContent=Math.round(S.stats.income).toLocaleString('zh-CN');
   $('hud-expense').textContent=Math.round(S.stats.expense).toLocaleString('zh-CN');
   $('hud-lines').textContent=S.lines.length;
@@ -765,6 +884,11 @@ function renderInspector(){
         </div>
       </div>
       <div class="card">
+        <h4>🧾 轨道维修（全网）</h4>
+        ${Object.keys(TRACK_MAINT).map(k=>`<div class="kv"><span>${ZONE_NAMES[k]} ×${getTrackStats().counts[k]}</span><b>¥${getTrackStats().counts[k]*TRACK_MAINT[k]}</b></div>`).join('')}
+        <div class="kv" style="margin-top:5px"><span>每月合计</span><b>${fmt(getTrackStats().monthly)}</b></div>
+      </div>
+      <div class="card">
         <h4>🛒 购买列车</h4>
         <div class="field"><label>车型</label><select id="buy-type">${typeOpts}</select></div>
         <div class="field">
@@ -798,6 +922,7 @@ function renderInspector(){
         <div class="kv"><span>乘客</span><b>${tr.riders.length} / ${cap}</b></div>
         <div class="kv"><span>速度</span><b>${spec.speed.toFixed(2)} 格/秒</b></div>
         <div class="kv"><span>单节载客</span><b>${spec.capacity} 人</b></div>
+        <div class="kv"><span>年度维护费</span><b>${fmt(spec.maint*tr.formation)}</b></div>
       </div>
       <div class="card">
         <h4>⚙️ 参数调整</h4>
@@ -835,7 +960,10 @@ function serializeState(){
     lines: S.lines.map(l=>({id:l.id,color:l.color,name:l.name,stations:l.stations.slice(),loop:l.loop})),
     trains: S.trains.map(t=>({id:t.id,lineId:t.lineId,type:t.type,formation:t.formation,idx:t.idx,dir:t.dir,t:t.t,dwell:t.dwell,riders:t.riders,x:t.x,y:t.y,dx:t.dx,dy:t.dy})),
     settings: {...S.settings}, stats: {...S.stats},
-    time: S.time, day: S.day, nextId: S.nextId, zoom: S.zoom,
+    time: S.time, day: S.day, month: S.month, year: S.year,
+    lastMonthIdx: S.lastMonthIdx, lastYearIdx: S.lastYearIdx,
+    achievements: S.achievements.slice(), paused: S.paused,
+    nextId: S.nextId, zoom: S.zoom,
     spawnAcc: S.spawnAcc, autoSave: S.autoSave, seed: S.seed, customTerrain: S.customTerrain
   };
 }
@@ -851,7 +979,14 @@ function loadState(data){
   f.settings = {...f.settings,...data.settings};
   f.stats = {...f.stats,...data.stats};
   f.time = Number(data.time)||0;
-  f.day = Number(data.day)||1;
+  const totalDays = Math.floor(f.time/DAY_SECONDS);
+  f.day = (totalDays%MONTH_DAYS)+1;
+  f.lastMonthIdx = Number.isInteger(data.lastMonthIdx)?data.lastMonthIdx:Math.floor(totalDays/MONTH_DAYS);
+  f.lastYearIdx = Number.isInteger(data.lastYearIdx)?data.lastYearIdx:Math.floor(f.lastMonthIdx/YEAR_MONTHS);
+  f.month = (f.lastMonthIdx%YEAR_MONTHS)+1;
+  f.year = f.lastYearIdx+1;
+  f.achievements = Array.isArray(data.achievements)?data.achievements.slice():[];
+  f.paused = !!data.paused;
   f.nextId = Number(data.nextId)||1;
   f.zoom = Number(data.zoom)||1;
   f.spawnAcc = Number(data.spawnAcc)||0;
@@ -867,8 +1002,11 @@ function loadState(data){
   applyZoom();
   syncSettingsUI();
   $('gameover').classList.add('hidden');
-  $('btn-pause').textContent='⏸ 暂停';
+  syncPauseButton();
   renderAll();
+}
+function syncPauseButton(){
+  $('btn-pause').textContent = S.paused ? '▶ 继续' : '⏸ 暂停';
 }
 function syncSettingsUI(){
   $('sel-speed').value=String(S.settings.speed);
@@ -1028,7 +1166,7 @@ $('chk-loop').onchange=e=>{
 $('sel-speed').onchange=e=>{ S.settings.speed=+e.target.value; };
 $('btn-pause').onclick=()=>{
   S.paused=!S.paused;
-  $('btn-pause').textContent=S.paused?'▶ 继续':'⏸ 暂停';
+  syncPauseButton();
   status(S.paused?'模拟已暂停':'模拟继续');
 };
 $('btn-newmap').onclick=()=>{
@@ -1053,6 +1191,12 @@ $('btn-seed-random').onclick=()=>{
 $('btn-help').onclick=()=>$('modal-help').classList.remove('hidden');
 $('btn-closehelp').onclick=()=>$('modal-help').classList.add('hidden');
 $('btn-helpok').onclick=()=>$('modal-help').classList.add('hidden');
+$('btn-achievements').onclick=()=>{
+  renderAchievements();
+  $('modal-achievements').classList.remove('hidden');
+};
+$('btn-closeach').onclick=()=>$('modal-achievements').classList.add('hidden');
+$('btn-achok').onclick=()=>$('modal-achievements').classList.add('hidden');
 $('btn-open-preview').onclick=()=>{
   window.open('seed-preview.html?seed='+S.seed, '_blank', 'noopener');
 };
@@ -1134,7 +1278,7 @@ function loop(now){
   if(!S.paused && !S.gameover) update(dt*S.settings.speed);
   draw();
   loop._acc=(loop._acc||0)+dt;
-  if(loop._acc>0.15){ loop._acc=0; renderHUD(); }
+  if(loop._acc>0.15){ loop._acc=0; renderHUD(); checkAchievements(); }
   requestAnimationFrame(loop);
 }
 
@@ -1145,10 +1289,13 @@ function newGame(seed){
   refreshCoverage();
   markNetworkDirty();
   S.zoom = 0.5;
+  S.paused = true;
   applyZoom();
   syncSettingsUI();
+  syncPauseButton();
   renderAll();
   autosave();
+  status('新地图已就绪并暂停 · 点击「▶ 继续」开始运营');
 }
 
 function init(){
@@ -1160,7 +1307,7 @@ function init(){
   }catch(e){ /* 存档损坏则开新图 */ }
   if(!restored) newGame();
   $('gameover').classList.add('hidden');
-  $('btn-pause').textContent='⏸ 暂停';
+  syncPauseButton();
   syncToolButtons();
   requestAnimationFrame(()=>{
     if(restored) applyZoom(); else setZoom(0.5);
