@@ -33,40 +33,69 @@
   }
 
   // ---------- 河流网络：主干 + 支流，宽度沿程变化 ----------
-  function makeRiver(pts, base, rng){
+  function makeRiver(pts, base, rng, junction){
     const phase = rng()*6.283;
     const widths = pts.map((p,i)=>
       Math.max(0.28, base*(0.72 + 0.42*rng() + 0.28*Math.sin(i*0.55+phase)))
     );
-    return { pts, widths };
+    if(junction){
+      widths[0]=Math.max(widths[0],0.95);
+      if(widths[1]!==undefined) widths[1]=Math.max(widths[1],0.8);
+    }
+    // 预计算每段的包围盒与宽度，避免逐格重复判断
+    const segs=[];
+    for(let i=0;i<pts.length-1;i++){
+      const a=pts[i], b=pts[i+1], w=(widths[i]+widths[i+1])/2;
+      segs.push({
+        ax:a.x, ay:a.y, dx:b.x-a.x, dy:b.y-a.y, w,
+        minX:Math.min(a.x,b.x)-w, maxX:Math.max(a.x,b.x)+w,
+        minY:Math.min(a.y,b.y)-w, maxY:Math.max(a.y,b.y)+w
+      });
+    }
+    return { pts, widths, segs };
   }
 
-  function buildRivers(rng){
+  function buildRivers(rng, W, H){
     const rivers = [];
-    // 主干：自北向南蜿蜒
-    let x = MAP_W*0.3 + rng()*MAP_W*0.4;
-    const main = [];
-    for(let y=0;y<MAP_H;y++){
-      x += (rng()-0.5)*1.1;
-      x = Math.max(2, Math.min(MAP_W-3, x));
-      main.push({x, y});
-    }
-    rivers.push(makeRiver(main, 0.85+rng()*0.55, rng));
-    // 支流：从主干向两侧分出
-    const count = 2 + Math.floor(rng()*3);
-    for(let i=0;i<count;i++){
-      const jy = 2 + Math.floor(rng()*(MAP_H-4));
-      const dir = rng()<0.5 ? -1 : 1;
-      let cx = main[jy].x, cy = jy;
-      const pts = [{x:cx, y:cy}];
-      const steps = 5 + Math.floor(rng()*9);
-      for(let k=0;k<steps;k++){
-        cx += dir*(0.7+rng()*0.6);
-        cy += (rng()-0.45)*0.8;
-        if(cx<0 || cx>=MAP_W || cy<0 || cy>=MAP_H) break;
-        pts.push({x:cx, y:cy});
+    const ratio = (W*H)/(MAP_W*MAP_H);
+    const mainCount = ratio>=3 ? 1+Math.floor(rng()*3) : 1;
+    for(let m=0;m<mainCount;m++){
+      const horizontal = rng()<0.35;
+      const main=[];
+      if(!horizontal){
+        let cx=W*(0.18+0.64*rng());
+        for(let y=0;y<H;y++){
+          cx += (rng()-0.5)*1.1;
+          cx = Math.max(2, Math.min(W-3, cx));
+          main.push({x:cx, y});
+        }
+      }else{
+        let cy=H*(0.18+0.64*rng());
+        for(let x=0;x<W;x++){
+          cy += (rng()-0.5)*1.1;
+          cy = Math.max(2, Math.min(H-3, cy));
+          main.push({x, y:cy});
+        }
       }
-      if(pts.length>1) rivers.push(makeRiver(pts, 0.4+rng()*0.45, rng));
+      rivers.push(makeRiver(main, 0.85+rng()*0.55, rng));
+      // 每条主干带 1–4 条支流，大地图更多
+      const tribCount = 1+Math.floor(rng()*3)+(ratio>=3?1:0);
+      for(let i=0;i<tribCount;i++){
+        const idx = 2+Math.floor(rng()*Math.max(1, main.length-4));
+        const j = main[Math.min(idx, main.length-1)];
+        const dir = rng()<0.5 ? -1 : 1;
+        let cx=j.x, cy=j.y;
+        const t=[{x:cx, y:cy}];
+        const maxSteps = horizontal ? Math.floor(H*0.7) : Math.floor(W*0.7);
+        const steps = Math.min(maxSteps, 5+Math.floor(rng()*Math.max(9,(horizontal?H:W)/3)));
+        for(let k=0;k<steps;k++){
+          if(horizontal){ cy += dir*(0.7+rng()*0.6); cx += (rng()-0.45)*0.8; }
+          else { cx += dir*(0.7+rng()*0.6); cy += (rng()-0.45)*0.8; }
+          if(cx<0 || cx>=W || cy<0 || cy>=H) break;
+          t.push({x:cx, y:cy});
+        }
+        if(t.length>1) rivers.push(makeRiver(t, 0.4+rng()*0.45, rng, true));
+      }
     }
     return rivers;
   }
@@ -82,35 +111,38 @@
 
   function isRiverTile(x,y,rivers){
     for(const r of rivers){
-      for(let i=0;i<r.pts.length-1;i++){
-        const d=distToSegment(x,y,r.pts[i],r.pts[i+1]);
-        const w=(r.widths[i]+r.widths[i+1])/2;
-        if(d<=w) return true;
+      for(const s of r.segs){
+        if(x<s.minX || x>s.maxX || y<s.minY || y>s.maxY) continue;
+        if(distToSegment(x,y,{x:s.ax,y:s.ay},{x:s.ax+s.dx,y:s.ay+s.dy})<=s.w) return true;
       }
     }
     return false;
   }
 
-  // 生成一个种子对应的 1536 个地块
-  function generateTiles(seed){
+  // 生成一个种子对应的地块；可传入模组扩展后的宽高
+  function generateTiles(seed, W, H){
+    W = Math.max(8, Math.floor(W||MAP_W));
+    H = Math.max(8, Math.floor(H||MAP_H));
     const tiles = [];
     const rng = mulberry32(seed);
     const pickR = arr => arr[Math.floor(rng()*arr.length)];
+    const areaRatio = (W*H)/(MAP_W*MAP_H);
     const centers = [];
-    for(let i=0;i<18;i++){
+    const centerCount = Math.max(18, Math.round(18*areaRatio));
+    for(let i=0;i<centerCount;i++){
       centers.push({
-        x: rng()*MAP_W, y: rng()*MAP_H,
+        x: rng()*W, y: rng()*H,
         type: pickR(['residential','residential','residential','residential','commercial','commercial','industrial'])
       });
     }
     const peaks = [];
-    const peakCount = 4 + Math.floor(rng()*3);
+    const peakCount = Math.max(4, Math.round((4+Math.floor(rng()*3))*areaRatio*0.6));
     for(let i=0;i<peakCount;i++){
-      peaks.push({ x:rng()*MAP_W, y:rng()*MAP_H, r:2+rng()*3 });
+      peaks.push({ x:rng()*W, y:rng()*H, r:2+rng()*3 });
     }
-    const rivers = buildRivers(rng);
-    for(let y=0;y<MAP_H;y++){
-      for(let x=0;x<MAP_W;x++){
+    const rivers = buildRivers(rng, W, H);
+    for(let y=0;y<H;y++){
+      for(let x=0;x<W;x++){
         let type;
         const isWater = isRiverTile(x,y,rivers);
         const wobble = Math.sin(x*0.85+y*0.55)*0.9 + Math.cos(x*0.35-y*0.7)*0.6;
@@ -140,10 +172,12 @@
     return tiles;
   }
 
-  // 把地块绘制到 ctx（画布尺寸应为 MAP_W*TILE × MAP_H*TILE）
-  function drawTerrain(ctx, tiles){
-    for(let y=0;y<MAP_H;y++) for(let x=0;x<MAP_W;x++){
-      const t = tiles[y*MAP_W+x];
+  // 把地块绘制到 ctx（画布尺寸应为 W*TILE × H*TILE）
+  function drawTerrain(ctx, tiles, W, H){
+    W = Math.max(8, Math.floor(W||MAP_W));
+    H = Math.max(8, Math.floor(H||MAP_H));
+    for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+      const t = tiles[y*W+x];
       const col = ZONE_COLORS[t.type];
       const px = x*TILE, py = y*TILE;
       ctx.fillStyle = col.ground;

@@ -23,8 +23,8 @@
     <div class="brand"><span class="logo">🔍</span> 地图种子预览 <small>SEED PREVIEW</small></div>
     <div class="hud">
       <div class="hud-item"><span class="lbl">当前种子</span><span class="val" id="prev-seed">—</span></div>
-      <div class="hud-item"><span class="lbl">地图尺寸</span><span class="val">48 × 32</span></div>
-      <div class="hud-item"><span class="lbl">地块总数</span><span class="val">1,536</span></div>
+      <div class="hud-item"><span class="lbl">地图尺寸</span><span class="val" id="prev-size">48 × 32</span></div>
+      <div class="hud-item"><span class="lbl">地块总数</span><span class="val" id="prev-total">1,536</span></div>
     </div>
     <div class="top-actions"><button id="btn-back" class="btn">← 返回游戏</button></div>
   </header>
@@ -76,7 +76,32 @@
 (function(){
   const $ = id => document.getElementById(id);
   const canvas = $('map'), ctx = canvas.getContext('2d');
-  let currentTiles = [];
+  let currentTiles = [], W = TERRAIN.MAP_W, H = TERRAIN.MAP_H;
+
+  // 与游戏一致的模组效果读取：地图倍率相乘、种子盐异或
+  function modEffects(){
+    let sw=1, sh=1, salt=0;
+    try{
+      const a=JSON.parse(localStorage.getItem('metroTycoon_mods')||'[]');
+      for(const x of a){
+        if(!x.enabled || !x.mod) continue;
+        const e=x.mod.effects||{};
+        if(e.mapScale){ sw*=e.mapScale.w||1; sh*=e.mapScale.h||1; }
+        if(e.seedSalt) salt=(salt^(e.seedSalt>>>0))>>>0;
+      }
+    }catch(e){}
+    return { sw, sh, salt };
+  }
+  const fx=modEffects();
+  W=Math.max(8,Math.round(TERRAIN.MAP_W*fx.sw));
+  H=Math.max(8,Math.round(TERRAIN.MAP_H*fx.sh));
+  const logicalW=W*TERRAIN.TILE, logicalH=H*TERRAIN.TILE;
+  const viewScale=Math.min(1, 1728/logicalW, 1152/logicalH);
+  canvas.width=Math.round(logicalW*viewScale);
+  canvas.height=Math.round(logicalH*viewScale);
+  $('prev-size').textContent=W+' × '+H+(fx.salt?'（模组）':'');
+  $('prev-total').textContent=(W*H).toLocaleString('zh-CN');
+  function mapSeed(seed){ return fx.salt ? ((seed^fx.salt)%TERRAIN.SEED_MAX)+1 : seed; }
 
   function toast(msg, err=false){
     const el=$('toast');
@@ -91,8 +116,9 @@
       toast('种子必须是 1 – 99,999,999 的整数', true);
       return;
     }
-    currentTiles = TERRAIN.generateTiles(seed);
-    TERRAIN.drawTerrain(ctx, currentTiles);
+    currentTiles = TERRAIN.generateTiles(mapSeed(seed), W, H);
+    ctx.setTransform(viewScale,0,0,viewScale,0,0);
+    TERRAIN.drawTerrain(ctx, currentTiles, W, H);
     $('prev-seed').textContent = seed;
     $('inp-seed').value = seed;
     const counts = {};
@@ -122,11 +148,11 @@
 
   canvas.addEventListener('mousemove', e=>{
     const r=canvas.getBoundingClientRect();
-    const x=Math.floor((e.clientX-r.left)*(canvas.width/r.width)/TERRAIN.TILE);
-    const y=Math.floor((e.clientY-r.top)*(canvas.height/r.height)/TERRAIN.TILE);
+    const x=Math.floor((e.clientX-r.left)*(logicalW/r.width)/TERRAIN.TILE);
+    const y=Math.floor((e.clientY-r.top)*(logicalH/r.height)/TERRAIN.TILE);
     const tip=$('seed-tip');
-    if(x<0||y<0||x>=TERRAIN.MAP_W||y>=TERRAIN.MAP_H){ tip.style.display='none'; return; }
-    const t=currentTiles[y*TERRAIN.MAP_W+x];
+    if(x<0||y<0||x>=W||y>=H){ tip.style.display='none'; return; }
+    const t=currentTiles[y*W+x];
     if(!t){ tip.style.display='none'; return; }
     tip.textContent=`(${x}, ${y}) ${TERRAIN.ZONE_NAMES[t.type]}`+(t.size?` · 规模 ${t.size}`:'')+
       (TERRAIN.BUILDABLE(t.type)?' · 可建站':' · 不可建站');

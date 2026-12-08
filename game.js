@@ -7,8 +7,11 @@
    ============================================================ */
 
 // ---------- 常量 ----------
-const MAP_W = TERRAIN.MAP_W, MAP_H = TERRAIN.MAP_H, TILE = TERRAIN.TILE;
-const CANVAS_W = MAP_W * TILE, CANVAS_H = MAP_H * TILE;
+const BASE_MAP_W = TERRAIN.MAP_W, BASE_MAP_H = TERRAIN.MAP_H, TILE = TERRAIN.TILE;
+let MAP_W = BASE_MAP_W, MAP_H = BASE_MAP_H;
+let CANVAS_W = MAP_W * TILE, CANVAS_H = MAP_H * TILE;
+let DISPLAY_W = CANVAS_W, DISPLAY_H = CANVAS_H;
+const MOD_KEY = 'metroTycoon_mods';
 const STATION_COST = 2400;
 const START_FUNDS = 85000;
 const SEED_MAX = 99999999;
@@ -107,7 +110,7 @@ const TUTORIAL_STEPS = [
     <ol>
       <li>点选车站或线路，在详情面板里可以修改<b>名称</b>和<b>线路颜色</b>。</li>
       <li>右上角「🏆 成就」有 12 项挑战，达成后自动解锁并随存档保存。</li>
-      <li>左栏「存档管理」可导出/导入 JSON 存档；自动保存每 15 秒写入浏览器本地。</li>
+      <li>左栏「存档管理」可导出/导入 .mtm 存档；自动保存每 15 秒写入浏览器本地。</li>
       <li>底栏显示当前地图种子，同一种子永远生成同一张地图。</li>
     </ol>
     <div class="callout">运营参数（票价、客流、成本）已移到自定义地形工具中，种子生成的地图默认都是 1.0。</div>` },
@@ -124,7 +127,7 @@ const TUTORIAL_STEPS = [
     <ul>
       <li>先载入一个种子作为底图，再用 6 种区域笔刷（1×1 / 3×3 / 5×5）涂抹修改。</li>
       <li>在工具里调整票价、客流、运营成本，随地形一起导出。</li>
-      <li>导出的 JSON 可以在游戏「存档管理 → 🗺️ 导入自定义地形」中导入开局。</li>
+      <li>导出的 .mtm 文件可以在游戏「存档管理 → 🗺️ 导入自定义地形」中导入开局。</li>
     </ul>
     <button class="btn" data-tut-open="editor">🛠️ 打开自定义地形工具</button>` },
   { title:'开始你的第一条线路', body:`
@@ -173,7 +176,7 @@ function freshState() {
     tool: 'select', activeLineId: null, selected: null, hover: null,
     adjDirty: true, adj: new Map(), routeCache: new Map(),
     floaters: [], nextId: 1, gameover: false,
-    seed: 1, customTerrain: false, zoom: 1, autoSave: true, terrain: null,
+    seed: 1, customTerrain: false, mods: [], zoom: 1, autoSave: true, terrain: null,
   };
 }
 
@@ -186,6 +189,41 @@ function randomSeed(){ return 1 + Math.floor(Math.random()*SEED_MAX); }
 function esc(s){
   return String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+
+// ---------- 模组 ----------
+function installedMods(){
+  try{
+    const arr=JSON.parse(localStorage.getItem(MOD_KEY)||'[]');
+    return Array.isArray(arr)?arr.filter(x=>x&&x.mod):[];
+  }catch(e){ return []; }
+}
+function activeMods(){ return installedMods().filter(x=>x.enabled).map(x=>x.mod); }
+function getModEffects(mods){
+  const fx={ scaleW:1, scaleH:1, salt:0 };
+  for(const m of (mods||[])){
+    const e=m.effects||{};
+    if(e.mapScale){ fx.scaleW*=e.mapScale.w||1; fx.scaleH*=e.mapScale.h||1; }
+    if(e.seedSalt) fx.salt=(fx.salt^(e.seedSalt>>>0))>>>0;
+  }
+  return fx;
+}
+function applyMapGeometry(){
+  const fx=getModEffects(activeMods());
+  MAP_W=Math.max(8, Math.round(BASE_MAP_W*fx.scaleW));
+  MAP_H=Math.max(8, Math.round(BASE_MAP_H*fx.scaleH));
+  CANVAS_W=MAP_W*TILE; CANVAS_H=MAP_H*TILE;
+  const s=Math.min(1, 1728/CANVAS_W, 1152/CANVAS_H);
+  DISPLAY_W=Math.round(CANVAS_W*s); DISPLAY_H=Math.round(CANVAS_H*s);
+  const cv=$('map');
+  if(cv){ cv.width=DISPLAY_W; cv.height=DISPLAY_H; }
+}
+function effectiveSeed(seed){
+  const mods = (S && S.mods) ? S.mods : activeMods();
+  const salt=getModEffects(mods).salt;
+  if(!salt) return seed;
+  return ((seed ^ salt) % SEED_MAX)+1;
+}
+
 const tileIdx = (x,y) => y*MAP_W + x;
 const inMap = (x,y) => x>=0 && x<MAP_W && y>=0 && y<MAP_H;
 const getStation = id => S.stations.find(s=>s.id===id);
@@ -214,14 +252,18 @@ function floater(x,y,text,color){ S.floaters.push({x,y,text,color,life:1}); }
 
 // ---------- 地图生成 / 地形缓存 ----------
 function generateMap(){
-  S.tiles = TERRAIN.generateTiles(S.seed);
+  S.tiles = TERRAIN.generateTiles(effectiveSeed(S.seed), MAP_W, MAP_H);
   buildTerrainCanvas();
 }
 
 function buildTerrainCanvas(){
   const cv = document.createElement('canvas');
-  cv.width = CANVAS_W; cv.height = CANVAS_H;
-  TERRAIN.drawTerrain(cv.getContext('2d'), S.tiles);
+  const scale = DISPLAY_W/CANVAS_W;
+  cv.width = DISPLAY_W;
+  cv.height = DISPLAY_H;
+  const c = cv.getContext('2d');
+  c.scale(scale, scale);
+  TERRAIN.drawTerrain(c, S.tiles, MAP_W, MAP_H);
   S.terrain = cv;
 }
 
@@ -759,8 +801,9 @@ function fitZoom(){
 
 // ---------- 绘制 ----------
 function draw(){
+  ctx.setTransform(DISPLAY_W/CANVAS_W,0,0,DISPLAY_H/CANVAS_H,0,0);
   ctx.clearRect(0,0,CANVAS_W,CANVAS_H);
-  if(S.terrain) ctx.drawImage(S.terrain,0,0);
+  if(S.terrain) ctx.drawImage(S.terrain,0,0,CANVAS_W,CANVAS_H);
   // 线路
   for(const line of S.lines){
     if(line.stations.length<2) continue;
@@ -921,7 +964,7 @@ function renderInspector(){
     box.innerHTML=`<div class="empty-tip">
       <div class="big">🚇</div><p>欢迎来到地铁大亨！</p>
       <p class="dim">建站 → 连线 → 买车，开始你的地铁帝国。</p>
-      <p class="dim" style="margin-top:16px">地图 48×32，用下方缩放条调整视野；水域、公园、山区不能设站。</p>
+      <p class="dim" style="margin-top:16px">地图 ${MAP_W}×${MAP_H}${S.mods.length?'（已启用 '+S.mods.length+' 个模组）':''}，用下方缩放条调整视野；水域、公园、山区不能设站。</p>
     </div>`;
     return;
   }
@@ -1056,13 +1099,16 @@ function serializeState(){
     lastMonthIdx: S.lastMonthIdx, lastYearIdx: S.lastYearIdx,
     achievements: S.achievements.slice(), paused: S.paused,
     nextId: S.nextId, zoom: S.zoom,
-    spawnAcc: S.spawnAcc, autoSave: S.autoSave, seed: S.seed, customTerrain: S.customTerrain
+    spawnAcc: S.spawnAcc, autoSave: S.autoSave, seed: S.seed, customTerrain: S.customTerrain,
+    mods: S.mods.slice(), mapW: MAP_W, mapH: MAP_H
   };
 }
 function loadState(data){
   if(!data || data.version!==SAVE_VERSION) throw new Error('存档版本不兼容');
-  if(!Array.isArray(data.tiles) || data.tiles.length!==MAP_W*MAP_H) throw new Error('地图数据无效');
+  applyMapGeometry();
+  if(!Array.isArray(data.tiles) || data.tiles.length!==MAP_W*MAP_H) throw new Error('地图数据无效（模组可能已改变）');
   const f = freshState();
+  f.mods = activeMods();
   f.funds = Number(data.funds)||0;
   f.tiles = data.tiles.map(t=>({type:t.type,size:t.size,acc:0,stationId:null}));
   f.stations = (data.stations||[]).map(s=>({...s,px:s.x*TILE+TILE/2,py:s.y*TILE+TILE/2,waiting:s.waiting||[]}));
@@ -1125,13 +1171,18 @@ function exportSave(){
     const a=document.createElement('a');
     const d=new Date();
     const stamp=d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')+'_'+String(d.getHours()).padStart(2,'0')+String(d.getMinutes()).padStart(2,'0');
-    a.href=url; a.download='地铁大亨_'+stamp+'.json';
+    a.href=url; a.download='地铁大亨_'+stamp+'.mtm';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
     toast('存档已导出');
   }catch(e){ toast('导出失败：'+e.message,true); }
 }
+function checkMtm(file){
+  if(!file || !/\.mtm$/i.test(file.name||'')){ toast('只能导入 .mtm 文件',true); return false; }
+  return true;
+}
 function importSave(file){
+  if(!checkMtm(file)) return;
   const reader=new FileReader();
   reader.onload=()=>{
     try{
@@ -1144,6 +1195,7 @@ function importSave(file){
   reader.readAsText(file);
 }
 function importCustomTerrain(file){
+  if(!checkMtm(file)) return;
   const reader=new FileReader();
   reader.onload=()=>{
     try{
@@ -1300,6 +1352,7 @@ $('btn-open-editor').onclick=()=>{
   window.open('terrain-editor.html?seed='+S.seed, '_blank', 'noopener');
 };
 $('btn-open-tutorial').onclick=openTutorial;
+$('btn-mods').onclick=()=>window.open('mods.html','_blank','noopener');
 $('btn-tutclose').onclick=()=>$('modal-tutorial').classList.add('hidden');
 $('btn-tutprev').onclick=()=>{ if(tutIndex>0){ tutIndex--; renderTutorial(); } };
 $('btn-tutnext').onclick=()=>{
@@ -1393,6 +1446,8 @@ function loop(now){
 
 function newGame(seed){
   S=freshState();
+  S.mods = activeMods();
+  applyMapGeometry();
   S.seed = (Number.isInteger(seed) && seed>=1 && seed<=SEED_MAX) ? seed : randomSeed();
   generateMap();
   refreshCoverage();
@@ -1405,7 +1460,7 @@ function newGame(seed){
   $('gameover').classList.add('hidden');
   renderAll();
   autosave();
-  status('新地图已就绪并暂停 · 点击「▶ 继续」开始运营');
+  status('新地图 '+MAP_W+'×'+MAP_H+' 已就绪并暂停'+(S.mods.length?'（已启用 '+S.mods.length+' 个模组）':'')+' · 点击「▶ 继续」开始运营');
 }
 
 function init(){

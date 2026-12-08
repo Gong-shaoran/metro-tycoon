@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="style.css">
   <style>
     #map-scroll { align-items:flex-start; justify-content:flex-start; }
-    #map { max-width:100%; max-height:100%; width:auto; height:auto; cursor:crosshair; }
+    #map { width:auto; height:auto; display:block; cursor:crosshair; }
     .zone-btn { display:flex; align-items:center; gap:7px; width:100%; padding:6px 8px; margin-bottom:4px;
       background:var(--panel2); border:1px solid var(--line); border-radius:5px; color:var(--text);
       font-size:12px; cursor:pointer; text-align:left; }
@@ -28,7 +28,7 @@
     <div class="brand"><span class="logo">🛠️</span> 自定义地形 <small>TERRAIN EDITOR</small></div>
     <div class="hud">
       <div class="hud-item"><span class="lbl">当前种子</span><span class="val" id="ed-seed">—</span></div>
-      <div class="hud-item"><span class="lbl">地图尺寸</span><span class="val">48 × 32</span></div>
+      <div class="hud-item"><span class="lbl">地图尺寸</span><span class="val" id="ed-size">48 × 32</span></div>
       <div class="hud-item"><span class="lbl">状态</span><span class="val" id="ed-status">已载入</span></div>
     </div>
     <div class="top-actions"><button id="btn-back" class="btn">← 返回游戏</button></div>
@@ -71,9 +71,9 @@
 
       <section>
         <h3>地形文件</h3>
-        <button id="btn-export" class="btn wide primary">💾 导出自定义地形</button>
-        <button id="btn-import" class="btn wide">📂 导入地形文件</button>
-        <input type="file" id="file-import" accept=".json,application/json" hidden>
+        <button id="btn-export" class="btn wide primary">💾 导出自定义地形（.mtm）</button>
+        <button id="btn-import" class="btn wide">📂 导入地形文件（.mtm）</button>
+        <input type="file" id="file-import" accept=".mtm" hidden>
         <div class="save-status">导出后，可在游戏的「存档管理」中导入并开局。</div>
       </section>
     </aside>
@@ -82,6 +82,13 @@
       <div id="map-scroll"><canvas id="map" width="1728" height="1152"></canvas></div>
       <div id="edit-tip"></div>
       <div id="toast"></div>
+      <div id="zoom-bar">
+        <button id="btn-zoomout" title="缩小">−</button>
+        <input type="range" id="rng-zoom" min="25" max="200" step="5" value="100">
+        <button id="btn-zoomin" title="放大">＋</button>
+        <button id="btn-zoomfit" class="fit">适应</button>
+        <span id="zoom-val">100%</span>
+      </div>
     </div>
 
     <aside id="inspector">
@@ -112,12 +119,58 @@
   const canvas=$('map'), ctx=canvas.getContext('2d');
   const ZONES=['residential','commercial','industrial','park','water','mountain'];
   let tiles=[], seed=null, zone='residential', brush=2, painting=false;
+  let W=TERRAIN.MAP_W, H=TERRAIN.MAP_H;
+
+  function modEffects(){
+    let sw=1, sh=1, salt=0;
+    try{
+      const a=JSON.parse(localStorage.getItem('metroTycoon_mods')||'[]');
+      for(const x of a){
+        if(!x.enabled || !x.mod) continue;
+        const e=x.mod.effects||{};
+        if(e.mapScale){ sw*=e.mapScale.w||1; sh*=e.mapScale.h||1; }
+        if(e.seedSalt) salt=(salt^(e.seedSalt>>>0))>>>0;
+      }
+    }catch(e){}
+    return { sw, sh, salt };
+  }
+  const fx=modEffects();
+  W=Math.max(8,Math.round(TERRAIN.MAP_W*fx.sw));
+  H=Math.max(8,Math.round(TERRAIN.MAP_H*fx.sh));
+  const logicalW=W*TERRAIN.TILE, logicalH=H*TERRAIN.TILE;
+  const viewScale=Math.min(1, 1728/logicalW, 1152/logicalH);
+  canvas.width=Math.round(logicalW*viewScale);
+  canvas.height=Math.round(logicalH*viewScale);
+  $('ed-size').textContent=W+' × '+H+(fx.salt?'（模组）':'');
+  function mapSeed(s){ return fx.salt ? ((s^fx.salt)%TERRAIN.SEED_MAX)+1 : s; }
+
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  let zoom=1;
+  function applyZoom(){
+    canvas.style.width=Math.round(logicalW*zoom)+'px';
+    canvas.style.height=Math.round(logicalH*zoom)+'px';
+    $('rng-zoom').value=Math.round(zoom*100);
+    $('zoom-val').textContent=Math.round(zoom*100)+'%';
+  }
+  function setZoom(z){ zoom=clamp(z,0.25,2); applyZoom(); }
+  function fitZoom(){
+    const wrap=$('map-wrap').getBoundingClientRect();
+    setZoom(Math.min((wrap.width-40)/logicalW,(wrap.height-70)/logicalH));
+  }
+  $('btn-zoomin').onclick=()=>setZoom(zoom*1.25);
+  $('btn-zoomout').onclick=()=>setZoom(zoom/1.25);
+  $('rng-zoom').oninput=e=>setZoom(+e.target.value/100);
+  $('btn-zoomfit').onclick=fitZoom;
+  setZoom(Math.min(1,1728/logicalW));
 
   function toast(msg,err=false){
     const el=$('toast'); el.textContent=msg; el.className='show'+(err?' err':'');
     clearTimeout(toast._t); toast._t=setTimeout(()=>el.className='',2200);
   }
-  function redraw(){ TERRAIN.drawTerrain(ctx,tiles); }
+  function redraw(){
+    ctx.setTransform(viewScale,0,0,viewScale,0,0);
+    TERRAIN.drawTerrain(ctx,tiles,W,H);
+  }
   function updateStats(){
     const counts={};
     for(const t of tiles) counts[t.type]=(counts[t.type]||0)+1;
@@ -132,7 +185,7 @@
   function loadSeed(s){
     if(!Number.isInteger(s)||s<1||s>TERRAIN.SEED_MAX){ toast('种子必须是 1 – 99,999,999 的整数',true); return; }
     seed=s;
-    tiles=TERRAIN.generateTiles(s);
+    tiles=TERRAIN.generateTiles(mapSeed(s), W, H);
     $('inp-seed').value=s;
     $('ed-seed').textContent=s;
     $('ed-status').textContent='种子地形';
@@ -144,8 +197,8 @@
     const r=brush-1;
     for(let dy=-r;dy<=r;dy++) for(let dx=-r;dx<=r;dx++){
       const px=x+dx, py=y+dy;
-      if(px<0||py<0||px>=TERRAIN.MAP_W||py>=TERRAIN.MAP_H) continue;
-      const t=tiles[py*TERRAIN.MAP_W+px];
+      if(px<0||py<0||px>=W||py>=H) continue;
+      const t=tiles[py*W+px];
       t.type=zone;
       t.size=TERRAIN.BUILDABLE(zone)?Math.max(1,t.size||5):0;
     }
@@ -154,8 +207,8 @@
   function canvasPos(e){
     const r=canvas.getBoundingClientRect();
     return {
-      x:Math.floor((e.clientX-r.left)*(canvas.width/r.width)/TERRAIN.TILE),
-      y:Math.floor((e.clientY-r.top)*(canvas.height/r.height)/TERRAIN.TILE)
+      x:Math.floor((e.clientX-r.left)*(logicalW/r.width)/TERRAIN.TILE),
+      y:Math.floor((e.clientY-r.top)*(logicalH/r.height)/TERRAIN.TILE)
     };
   }
 
@@ -200,15 +253,15 @@
   canvas.addEventListener('mousedown',e=>{
     if(e.button!==0) return;
     const p=canvasPos(e);
-    if(p.x<0||p.y<0||p.x>=TERRAIN.MAP_W||p.y>=TERRAIN.MAP_H) return;
+    if(p.x<0||p.y<0||p.x>=W||p.y>=H) return;
     painting=true; paintAt(p.x,p.y);
   });
   window.addEventListener('mouseup',()=>painting=false);
   canvas.addEventListener('mouseleave',()=>{ painting=false; $('edit-tip').style.display='none'; });
   canvas.addEventListener('mousemove',e=>{
     const p=canvasPos(e), tip=$('edit-tip');
-    if(p.x<0||p.y<0||p.x>=TERRAIN.MAP_W||p.y>=TERRAIN.MAP_H){ tip.style.display='none'; return; }
-    const t=tiles[p.y*TERRAIN.MAP_W+p.x];
+    if(p.x<0||p.y<0||p.x>=W||p.y>=H){ tip.style.display='none'; return; }
+    const t=tiles[p.y*W+p.x];
     tip.textContent=`(${p.x}, ${p.y}) ${TERRAIN.ZONE_NAMES[t.type]}`+(t.size?` · 规模 ${t.size}`:'')+
       (TERRAIN.BUILDABLE(t.type)?' · 可建站':' · 不可建站');
     tip.style.display='block';
@@ -229,7 +282,7 @@
     const a=document.createElement('a');
     const d=new Date();
     const stamp=d.getFullYear()+String(d.getMonth()+1).padStart(2,'0')+String(d.getDate()).padStart(2,'0')+'_'+String(d.getHours()).padStart(2,'0')+String(d.getMinutes()).padStart(2,'0');
-    a.href=url; a.download='自定义地形_'+stamp+'.json';
+    a.href=url; a.download='自定义地形_'+stamp+'.mtm';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
     toast('自定义地形已导出');
@@ -237,12 +290,13 @@
   $('btn-import').onclick=()=>$('file-import').click();
   $('file-import').onchange=e=>{
     const file=e.target.files[0]; if(!file) return;
+    if(!/\.mtm$/i.test(file.name||'')){ toast('只能导入 .mtm 文件',true); e.target.value=''; return; }
     const reader=new FileReader();
     reader.onload=()=>{
       try{
         const d=JSON.parse(reader.result);
         if(d.format!=='metroTycoon_custom_terrain'||d.version!==1) throw new Error('不是有效的自定义地形文件');
-        if(!Array.isArray(d.tiles)||d.tiles.length!==TERRAIN.MAP_W*TERRAIN.MAP_H) throw new Error('地形数据损坏');
+        if(!Array.isArray(d.tiles)||d.tiles.length!==W*H) throw new Error('地形尺寸与当前地图不符（模组状态是否一致？）');
         tiles=d.tiles.map(t=>({type:t.type,size:t.size,acc:0,stationId:null}));
         seed=Number.isInteger(d.seed)?d.seed:null;
         setSettings(d.settings);

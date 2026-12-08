@@ -63,13 +63,18 @@
 
       <section>
         <h3>存档管理</h3>
-        <button id="btn-export" class="btn wide">💾 导出存档文件</button>
-        <button id="btn-import" class="btn wide">📂 导入存档文件</button>
-        <button id="btn-import-terrain" class="btn wide">🗺️ 导入自定义地形</button>
-        <input type="file" id="file-import" accept=".json,application/json" hidden>
-        <input type="file" id="file-terrain" accept=".json,application/json" hidden>
+        <button id="btn-export" class="btn wide">💾 导出存档文件（.mtm）</button>
+        <button id="btn-import" class="btn wide">📂 导入存档文件（.mtm）</button>
+        <button id="btn-import-terrain" class="btn wide">🗺️ 导入自定义地形（.mtm）</button>
+        <input type="file" id="file-import" accept=".mtm" hidden>
+        <input type="file" id="file-terrain" accept=".mtm" hidden>
         <label class="chk"><input type="checkbox" id="chk-autosave" checked> 启用自动保存</label>
         <div class="save-status" id="save-status">自动保存：尚未保存</div>
+      </section>
+
+      <section>
+        <h3>模组</h3>
+        <button id="btn-mods" class="btn wide">🧩 模组中心</button>
       </section>
     </aside>
 
@@ -125,8 +130,9 @@
       <li><b>划线：</b>选择「规划线路」，先新建线路，再依次点击车站连接成线。勾选「闭环线路」可形成环线，鼠标悬停可预览造价。</li>
       <li><b>购车：</b>用「选择」工具点选线路，在右侧购买列车。可设置<b>车型</b>与<b>编组数量</b>，参数随时可改造。</li>
       <li><b>地图与缩放：</b>地图为 48×32（原来的 4 倍）。用地图下方的 <b>＋ / −</b> 按钮、滑动条或「适应」调整缩放；拖动滚动条平移地图。新地图生成后默认暂停，需手动点击「▶ 继续」开始。</li>
-      <li><b>存档：</b>可导出/导入 JSON 存档；自动保存默认开启，数据写入浏览器本地，刷新后自动恢复。</li>
+      <li><b>存档：</b>可导出/导入 .mtm 存档；自动保存默认开启，数据写入浏览器本地，刷新后自动恢复。</li>
       <li><b>成就：</b>点击右上角「🏆 成就」查看挑战目标，达成后自动解锁并提示，解锁记录随存档保存。</li>
+      <li><b>模组：</b>左侧菜单最下方「🧩 模组中心」进入模组页面，可下载官方模组、查看教程并安装 .mtm 模组。</li>
       <li><b>自定义地形：</b><button id="btn-open-editor" class="btn small" style="margin:0 4px">🛠️ 打开自定义地形工具</button>在种子地形上涂抹修改，调整运营参数并导出；导出的地形可在「存档管理」中导入开局。</li>
       <li><b>种子预览：</b><button id="btn-open-preview" class="btn small" style="margin:0 4px">🔍 打开地图种子预览工具</button>输入任意种子即可查看对应地形（与游戏共用同一生成算法）。</li>
       <li><b>新手教程：</b><button id="btn-open-tutorial" class="btn small" style="margin:0 4px">🎓 开始新手教程</button>分步讲解建站、划线、购车、经营管理与两个内置工具。</li>

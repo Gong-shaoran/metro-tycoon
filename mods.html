@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>模组中心 · 地铁大亨</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .mod-card { background: var(--panel2); border: 1px solid var(--line); border-radius: 12px;
+      padding: 18px 20px; margin-bottom: 14px; }
+    .mod-card h3 { font-size: 16px; margin-bottom: 4px; }
+    .mod-badge { display:inline-block; font-size:10px; border:1px solid var(--accent);
+      color:var(--accent); border-radius:4px; padding:2px 6px; margin-left:8px; }
+    .mod-desc { font-size: 13px; color: var(--dim); line-height: 1.7; margin: 10px 0; }
+    .mod-facts { display:flex; gap:14px; flex-wrap:wrap; font-size:11px; color:var(--dim); margin-bottom:12px; }
+    .mod-facts b { color: var(--text); }
+    .installed-row { display:flex; align-items:center; gap:8px; font-size:12px;
+      background:var(--panel2); border:1px solid var(--line); border-radius:6px; padding:8px 10px; margin-bottom:6px; }
+    .installed-row .name { flex:1; }
+    .installed-row button { padding:4px 8px; font-size:11px; }
+    .toggle-on { border-color: var(--green) !important; color: var(--green); }
+    .tut-list { font-size:12px; color:var(--dim); line-height:1.8; margin-left:18px; }
+    .tut-list li { margin-bottom:8px; }
+    .tut-list b { color:var(--text); }
+    #mod-status { font-size:12px; color:var(--dim); margin-top:10px; line-height:1.6; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="brand"><span class="logo">🧩</span> 模组中心 <small>MOD CENTER</small></div>
+    <div class="hud">
+      <div class="hud-item"><span class="lbl">模组格式</span><span class="val">.mtm</span></div>
+      <div class="hud-item"><span class="lbl">官方模组</span><span class="val" id="official-count">0</span></div>
+      <div class="hud-item"><span class="lbl">已安装</span><span class="val" id="installed-count">0</span></div>
+    </div>
+    <div class="top-actions"><button id="btn-back" class="btn">← 返回游戏</button></div>
+  </header>
+
+  <div class="main">
+    <aside id="toolbar">
+      <section>
+        <h3>安装模组</h3>
+        <button id="btn-install" class="btn wide primary">📂 选择 .mtm 模组文件</button>
+        <input type="file" id="file-mod" accept=".mtm,application/json" hidden>
+        <div id="mod-status">从下方下载官方模组，或选择已下载的 .mtm 文件安装。</div>
+      </section>
+
+      <section>
+        <h3>已安装模组</h3>
+        <div id="installed-list"></div>
+      </section>
+
+      <section>
+        <h3>模组使用教程</h3>
+        <ol class="tut-list">
+          <li><b>下载：</b>在右侧官方模组卡片点击「下载模组」，得到 <b>.mtm</b> 文件。</li>
+          <li><b>安装：</b>点左侧「选择 .mtm 模组文件」，选中下载的文件，模组会写入浏览器本地。</li>
+          <li><b>启用：</b>在「已安装模组」列表打开/关闭开关；多个模组的效果会叠加。</li>
+          <li><b>生效：</b>点左上角「返回游戏」。如果模组改变了地图尺寸，旧存档无法匹配，游戏会自动用新地图开局。</li>
+          <li><b>卸载：</b>点模组右侧「移除」即可删除；同样需要返回游戏后生效。</li>
+        </ol>
+      </section>
+    </aside>
+
+    <div id="map-wrap" style="padding:22px; overflow:auto; align-items:flex-start;">
+      <div style="max-width:820px">
+        <h2 style="font-size:18px; margin-bottom:6px">官方模组</h2>
+        <p class="dim" style="font-size:12px; margin-bottom:18px">以下模组由游戏官方提供，点击即可下载 .mtm 文件。</p>
+        <div id="official-list"></div>
+        <div class="mod-card" style="border-style:dashed">
+          <h3>模组兼容性</h3>
+          <p class="mod-desc">模组文件是 JSON 格式，扩展名统一为 <b>.mtm</b>。每个模组可在 <code>effects</code> 中声明效果：<code>mapScale</code> 按比例放大地图（多个模组相乘），<code>seedSalt</code> 用于重新计算种子地形（多个模组按位异或叠加）。因此不同模组可以同时启用。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  'use strict';
+  const $=id=>document.getElementById(id);
+  const KEY='metroTycoon_mods';
+
+  const OFFICIAL_MODS=[{
+    card:{
+      id:'bigger-map', name:'更大的地图', version:'1.0', tag:'地图',
+      desc:'把地图从 48×32 扩大到 96×64，地块数量变为原来的 4 倍。启用后种子会经过模组重新计算，生成的地形与未使用模组时完全不同。地图扩大后建站、线路和寻路都会变多，建议用更快倍速游玩。',
+      facts:[['尺寸','48×32 → 96×64'],['地块','1,536 → 6,144'],['种子','重新计算'],['兼容性','可与其他模组叠加']]
+    },
+    mod:{
+      format:'metroTycoon_mod', version:1,
+      id:'bigger-map', name:'更大的地图', modVersion:'1.0', type:'map',
+      description:'地图宽高各扩大 2 倍，并对种子做异或偏移以生成全新地形。',
+      effects:{ mapScale:{ w:2, h:2 }, seedSalt:0x4d544d31 }
+    }
+  }];
+
+  function installed(){
+    try{ const a=JSON.parse(localStorage.getItem(KEY)||'[]'); return Array.isArray(a)?a:[]; }
+    catch(e){ return []; }
+  }
+  function saveInstalled(a){ localStorage.setItem(KEY,JSON.stringify(a)); }
+  function msg(t){ $('mod-status').textContent=t; }
+
+  function renderOfficial(){
+    $('official-count').textContent=OFFICIAL_MODS.length;
+    $('official-list').innerHTML=OFFICIAL_MODS.map(o=>`<div class="mod-card">
+      <h3>${o.card.name}<span class="mod-badge">${o.card.tag}</span><span class="mod-badge">v${o.card.version}</span></h3>
+      <div class="mod-facts">${o.card.facts.map(f=>`<span>${f[0]} <b>${f[1]}</b></span>`).join('')}</div>
+      <p class="mod-desc">${o.card.desc}</p>
+      <button class="btn" data-download="${o.card.id}">💾 下载模组（.mtm）</button>
+    </div>`).join('');
+  }
+  function renderInstalled(){
+    const list=installed();
+    $('installed-count').textContent=list.length;
+    $('installed-list').innerHTML=list.length?list.map((x,i)=>`<div class="installed-row">
+      <span class="name">${x.mod.name||x.mod.id} <span class="dim">v${x.mod.modVersion||'1.0'}</span></span>
+      <button class="btn small ${x.enabled?'toggle-on':''}" data-toggle="${i}">${x.enabled?'已启用':'已停用'}</button>
+      <button class="btn small danger" data-remove="${i}">移除</button>
+    </div>`).join(''):'<div class="dim" style="font-size:11px">尚未安装模组</div>';
+  }
+
+  function downloadMod(mod){
+    const blob=new Blob([JSON.stringify(mod,null,2)],{type:'application/json'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url; a.download=(mod.id||'mod')+'.mtm';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    msg('已下载 '+mod.name+'.mtm');
+  }
+
+  $('official-list').addEventListener('click',e=>{
+    const b=e.target.closest('[data-download]');
+    if(!b) return;
+    const o=OFFICIAL_MODS.find(x=>x.card.id===b.dataset.download);
+    if(o) downloadMod(o.mod);
+  });
+  function confirmOverwrite(){
+    return confirm('该操作会覆盖现有存档，请谨慎操作');
+  }
+  $('installed-list').addEventListener('click',e=>{
+    const t=e.target.closest('[data-toggle]'), r=e.target.closest('[data-remove]');
+    const list=installed();
+    if(t){
+      if(!confirmOverwrite()) return;
+      const i=+t.dataset.toggle; list[i].enabled=!list[i].enabled;
+      saveInstalled(list); renderInstalled(); msg('已更新模组启用状态，返回游戏后生效');
+    }
+    if(r){
+      if(!confirmOverwrite()) return;
+      const i=+r.dataset.remove; list.splice(i,1);
+      saveInstalled(list); renderInstalled(); msg('模组已移除，返回游戏后生效');
+    }
+  });
+
+  $('btn-install').onclick=()=>$('file-mod').click();
+  $('file-mod').onchange=e=>{
+    const file=e.target.files[0]; if(!file) return;
+    if(!/\.mtm$/i.test(file.name||'')){ msg('只能导入 .mtm 模组文件'); e.target.value=''; return; }
+    const reader=new FileReader();
+    reader.onload=()=>{
+      try{
+        const m=JSON.parse(reader.result);
+        if(!m || m.format!=='metroTycoon_mod' || m.version!==1) throw new Error('不是有效的 .mtm 模组');
+        if(!m.id || !m.effects) throw new Error('模组缺少必要字段');
+        if(!confirmOverwrite()) return;
+        const list=installed();
+        const idx=list.findIndex(x=>x.mod.id===m.id);
+        if(idx>=0) list[idx]={mod:m,enabled:true};
+        else list.push({mod:m,enabled:true});
+        saveInstalled(list); renderInstalled();
+        msg('已安装：'+(m.name||m.id)+'（已启用），返回游戏后生效');
+      }catch(err){ msg('安装失败：'+err.message); }
+    };
+    reader.readAsText(file);
+    e.target.value='';
+  };
+  $('btn-back').onclick=()=>{ location.href='index.html'; };
+
+  renderOfficial();
+  renderInstalled();
+})();
+</script>
+</body></html>
