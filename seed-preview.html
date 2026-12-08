@@ -144,7 +144,10 @@
   };
   $('inp-seed').addEventListener('keydown', e=>{ if(e.key==='Enter') $('btn-preview').click(); });
   $('btn-random').onclick=()=>preview(1+Math.floor(Math.random()*TERRAIN.SEED_MAX));
-  $('btn-back').onclick=()=>{ location.href='index.html'; };
+  $('btn-back').onclick=()=>{
+    window.close();
+    setTimeout(()=>{ if(!window.closed) location.replace('index.html'); }, 500);
+  };
 
   canvas.addEventListener('mousemove', e=>{
     const r=canvas.getBoundingClientRect();

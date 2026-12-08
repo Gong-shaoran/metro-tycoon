@@ -119,7 +119,7 @@ const TUTORIAL_STEPS = [
     <ul>
       <li>输入 1–99,999,999 的任意种子，立即显示对应地图（与游戏共用同一生成算法）。</li>
       <li>左侧列出各区域地块数量，悬停可查看每个格子的类型与是否可建站。</li>
-      <li>可以随机种子、用 <code>?seed=</code> 链接分享，并一键返回游戏。</li>
+      <li>可以随机种子、用 <code>?seed=</code> 链接分享；点「← 返回游戏」会自动关闭工具窗口。</li>
     </ul>
     <button class="btn" data-tut-open="preview">🔍 打开种子预览工具</button>` },
   { title:'内置工具二：自定义地形', body:`

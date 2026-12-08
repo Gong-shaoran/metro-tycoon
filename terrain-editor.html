@@ -311,7 +311,10 @@
   $('btn-loadseed').onclick=()=>loadSeed(Number($('inp-seed').value));
   $('inp-seed').addEventListener('keydown',e=>{ if(e.key==='Enter') $('btn-loadseed').click(); });
   $('btn-random').onclick=()=>loadSeed(1+Math.floor(Math.random()*TERRAIN.SEED_MAX));
-  $('btn-back').onclick=()=>{ location.href='index.html'; };
+  $('btn-back').onclick=()=>{
+    window.close();
+    setTimeout(()=>{ if(!window.closed) location.replace('index.html'); }, 500);
+  };
 
   const m=location.search.match(/[?&]seed=(\d+)/);
   const initial=m?Number(m[1]):NaN;

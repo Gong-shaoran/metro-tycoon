@@ -57,7 +57,7 @@
           <li><b>下载：</b>在右侧官方模组卡片点击「下载模组」，得到 <b>.mtm</b> 文件。</li>
           <li><b>安装：</b>点左侧「选择 .mtm 模组文件」，选中下载的文件，模组会写入浏览器本地。</li>
           <li><b>启用：</b>在「已安装模组」列表打开/关闭开关；多个模组的效果会叠加。</li>
-          <li><b>生效：</b>点左上角「返回游戏」。如果模组改变了地图尺寸，旧存档无法匹配，游戏会自动用新地图开局。</li>
+          <li><b>生效：</b>点左上角「← 返回游戏」会自动关闭本窗口。如果模组改变了地图尺寸，旧存档无法匹配，游戏会自动用新地图开局。</li>
           <li><b>卸载：</b>点模组右侧「移除」即可删除；同样需要返回游戏后生效。</li>
         </ol>
       </section>
@@ -179,7 +179,10 @@
     reader.readAsText(file);
     e.target.value='';
   };
-  $('btn-back').onclick=()=>{ location.href='index.html'; };
+  $('btn-back').onclick=()=>{
+    window.close();
+    setTimeout(()=>{ if(!window.closed) location.replace('index.html'); }, 500);
+  };
 
   renderOfficial();
   renderInstalled();
