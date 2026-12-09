@@ -992,17 +992,18 @@ function draw(){
   // 目标字号取 9px：比默认小一档，但保持清晰，不会被缩放糊成小点。
   const uiK = clamp(1/Math.max(0.15,S.zoom), 0.5, 4);
   const uiFont = px => 'bold '+Math.max(4,Math.round(px*uiK))+'px system-ui, sans-serif';
+  const uiFontRegular = px => Math.max(4,Math.round(px*uiK))+'px system-ui, sans-serif';
   const strokeNum = (text,x,y)=>{
     ctx.lineJoin='round'; ctx.lineWidth=Math.max(1,1.4*uiK);
     ctx.strokeStyle='rgba(2,6,23,.85)'; ctx.strokeText(text,x,y);
   };
   // 候车人数与载客人数共用同一套徽章绘制逻辑，只有配色不同
-  const drawCountBadge=(num,x,y,fill,border,fg)=>{
+  const drawCountBadge=(num,x,y,fill,border,fg,regular=false)=>{
     const br=Math.max(9,Math.min(12,7+num.length*1.2))*uiK;
     ctx.beginPath(); ctx.arc(x,y,br,0,7);
     ctx.fillStyle=fill; ctx.fill();
     ctx.strokeStyle=border; ctx.lineWidth=Math.max(1.2,1.8*uiK); ctx.stroke();
-    ctx.fillStyle=fg; ctx.font=uiFont(9);
+    ctx.fillStyle=fg; ctx.font=regular?uiFontRegular(9):uiFont(9);
     ctx.textAlign='center'; ctx.textBaseline='middle';
     strokeNum(num,x,y); ctx.fillText(num,x,y);
   };
@@ -1060,7 +1061,7 @@ function draw(){
     }
     if(st.waiting.length){
       // 黑色边框 + 黄色底，还原早期版本的候车人数显示
-      drawCountBadge(String(st.waiting.length), st.px+8*uiK, st.py-8*uiK, '#fbbf24', '#0f172a', '#0f172a');
+      drawCountBadge(String(st.waiting.length), st.px+8*uiK, st.py-8*uiK, '#fbbf24', '#0f172a', '#0f172a', true);
     }
     if(S.selected && S.selected.kind==='station' && S.selected.id===st.id){
       ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.setLineDash([3,3]);
