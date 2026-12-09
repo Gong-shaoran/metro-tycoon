@@ -955,6 +955,23 @@ function applyZoom(){
   S.zoom = clamp(S.zoom, 0.35, 2);
   canvas.style.width = (CANVAS_W*S.zoom)+'px';
   canvas.style.height = (CANVAS_H*S.zoom)+'px';
+  // 画布背板跟随实际显示尺寸（含设备像素比），让文字按 1:1 像素绘制，
+  // 不再因 CSS 拉伸/压缩而失真。上限只拦极端尺寸，常规缩放一一对应。
+  const dpr = Math.min(2, Math.max(1, window.devicePixelRatio||1));
+  let bw = Math.max(1, Math.round(CANVAS_W*S.zoom*dpr));
+  let bh = Math.max(1, Math.round(CANVAS_H*S.zoom*dpr));
+  const cap = Math.min(1, 8192/bw, 5462/bh);
+  bw = Math.max(1, Math.round(bw*cap));
+  bh = Math.max(1, Math.round(bh*cap));
+  if(canvas.width!==bw || canvas.height!==bh){
+    canvas.width = bw; canvas.height = bh;
+  }
+  DISPLAY_W = bw; DISPLAY_H = bh;
+  // 背板尺寸变化较大时同步重建地形缓存，避免地形被拉伸发虚
+  if(S && S.tiles && S.tiles.length && S.terrain){
+    const tw = S.terrain.width;
+    if(tw < bw*0.75 || tw > bw*1.5) buildTerrainCanvas();
+  }
   $('rng-zoom').value = Math.round(S.zoom*100);
   $('zoom-val').textContent = Math.round(S.zoom*100)+'%';
 }
@@ -972,11 +989,11 @@ function draw(){
   ctx.clearRect(0,0,CANVAS_W,CANVAS_H);
   // 数字按屏幕像素恒定大小绘制：画布 CSS 宽度 = CANVAS_W * zoom，
   // 因此逻辑字号 F 对应的屏幕像素就是 F * zoom，取 F = 目标字号 / zoom。
-  // 这样 0.5× / 4 倍大地图下数字都保持约 11px，不会被缩成模糊小点。
+  // 目标字号取 9px：比默认小一档，但保持清晰，不会被缩放糊成小点。
   const uiK = clamp(1/Math.max(0.15,S.zoom), 0.5, 4);
-  const uiFont = px => 'bold '+Math.max(6,Math.round(px*uiK))+'px system-ui, sans-serif';
+  const uiFont = px => 'bold '+Math.max(4,Math.round(px*uiK))+'px system-ui, sans-serif';
   const strokeNum = (text,x,y)=>{
-    ctx.lineJoin='round'; ctx.lineWidth=Math.max(2,2*uiK);
+    ctx.lineJoin='round'; ctx.lineWidth=Math.max(1,1.4*uiK);
     ctx.strokeStyle='rgba(2,6,23,.85)'; ctx.strokeText(text,x,y);
   };
   if(S.terrain) ctx.drawImage(S.terrain,0,0,CANVAS_W,CANVAS_H);
@@ -1033,11 +1050,11 @@ function draw(){
     }
     if(st.waiting.length){
       const num=String(st.waiting.length);
-      const bx=st.px+10*uiK, by=st.py-10*uiK;
-      const br=Math.max(10,Math.min(13,8+num.length*1.5))*uiK;
+      const bx=st.px+8*uiK, by=st.py-8*uiK;
+      const br=Math.max(9,Math.min(11,7+num.length*1.2))*uiK;
       ctx.fillStyle='#fbbf24'; ctx.beginPath(); ctx.arc(bx,by,br,0,7); ctx.fill();
-      ctx.strokeStyle='#0f172a'; ctx.lineWidth=Math.max(1,1.5*uiK); ctx.stroke();
-      ctx.fillStyle='#0f172a'; ctx.font=uiFont(11);
+      ctx.strokeStyle='#0f172a'; ctx.lineWidth=Math.max(1,1.2*uiK); ctx.stroke();
+      ctx.fillStyle='#0f172a'; ctx.font=uiFont(9);
       ctx.textAlign='center'; ctx.textBaseline='middle';
       strokeNum(num,bx,by); ctx.fillText(num,bx,by);
     }
@@ -1066,11 +1083,11 @@ function draw(){
     ctx.restore();
     if(tr.riders.length){
       const num=String(tr.riders.length);
-      const bx=tr.x, by=tr.y-14*uiK;
-      const br=Math.max(10,Math.min(13,8+num.length*1.5))*uiK;
+      const bx=tr.x, by=tr.y-11*uiK;
+      const br=Math.max(9,Math.min(11,7+num.length*1.2))*uiK;
       ctx.fillStyle='rgba(15,23,42,.9)'; ctx.beginPath(); ctx.arc(bx,by,br,0,7); ctx.fill();
-      ctx.strokeStyle='#4ade80'; ctx.lineWidth=Math.max(1,1.2*uiK); ctx.stroke();
-      ctx.fillStyle='#86efac'; ctx.font=uiFont(11);
+      ctx.strokeStyle='#4ade80'; ctx.lineWidth=Math.max(1,1*uiK); ctx.stroke();
+      ctx.fillStyle='#86efac'; ctx.font=uiFont(9);
       ctx.textAlign='center'; ctx.textBaseline='middle';
       strokeNum(num,bx,by); ctx.fillText(num,bx,by);
     }
@@ -1087,8 +1104,8 @@ function draw(){
   }
   for(const f of S.floaters){
     ctx.globalAlpha=clamp(f.life,0,1);
-    ctx.fillStyle=f.color; ctx.font=uiFont(14); ctx.textAlign='center'; ctx.textBaseline='middle';
-    const fy=f.y-(1-f.life)*18*uiK;
+    ctx.fillStyle=f.color; ctx.font=uiFont(12); ctx.textAlign='center'; ctx.textBaseline='middle';
+    const fy=f.y-(1-f.life)*16*uiK;
     strokeNum(f.text,f.x,fy); ctx.fillText(f.text,f.x,fy);
     ctx.globalAlpha=1;
   }
