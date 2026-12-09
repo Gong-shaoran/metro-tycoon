@@ -60,6 +60,7 @@
           <li><b>生效：</b>点右上角「← 返回游戏」会自动关闭本窗口。如果模组改变了地图尺寸，旧存档无法匹配，游戏会自动用新地图开局。</li>
           <li><b>卸载：</b>点模组右侧「移除」即可删除；同样需要返回游戏后生效。</li>
           <li>模组功能重新进入游戏后生效。如果本页面返回失败，请手动关闭浏览器该页面。</li>
+          <li>游戏内的完整图文说明见「帮助 → 🎓 开始新手教程」<b>第 10 页：模组中心</b>。</li>
         </ol>
       </section>
     </aside>
@@ -69,9 +70,54 @@
         <h2 style="font-size:18px; margin-bottom:6px">官方模组</h2>
         <p class="dim" style="font-size:12px; margin-bottom:18px">以下模组由游戏官方提供，点击即可下载 .mtm 文件。</p>
         <div id="official-list"></div>
+        <!--
+          【问题2答案：能否自行编写模组 / 预留接口说明】
+          可以。模组本质是一个 UTF-8 编码的 JSON 文本文件，扩展名必须是 .mtm，
+          不需要修改 index.html / game.js / terrain.js 等任何游戏文件。
+
+          1) 文件格式（安装时校验 format、version、id、effects）：
+          {
+            "format": "metroTycoon_mod",
+            "version": 1,
+            "id": "my-first-mod",
+            "name": "我的模组",
+            "modVersion": "1.0",
+            "type": "map",
+            "description": "自定义地图模组",
+            "effects": {
+              "mapScale": { "w": 2, "h": 2 },
+              "seedSalt": 123456789,
+              "island": true
+            }
+          }
+          必填：format = "metroTycoon_mod"、version = 1、id（唯一标识）、effects（对象，可为空 {}）。
+          name / modVersion / type / description 可选，但建议填写。JSON 文件本身不能写注释。
+          再次安装相同 id 的模组会覆盖已安装的同名模组。
+
+          2) 预留接口：effects 中只有以下 3 个键会被读取，其他键一律忽略。
+             mapScale.w / mapScale.h：地图宽高倍率，默认 1；多个模组相乘；
+               最终尺寸 = round(48 * w) × round(32 * h)，最小 8 × 8。
+               倍率过大虽可生成，但会明显增加渲染与寻路开销，建议不超过 4。
+             seedSalt：32 位无符号整数，与种子按位异或生成全新地形；
+               多个模组按位异或叠加；0 或不填表示不偏移。
+             island：布尔值 true 开启海岛地形（外圈海域 + 内侧沙滩，沙滩外围只有海域）；
+               多个模组只要有一个为 true 即生效。
+          模组不是脚本：不能写函数、事件或任意逻辑，也不能直接改票价、造价、客流等参数
+          （这些参数在自定义地形工具中调整）。
+
+          3) 制作与导入：
+             1. 用记事本或 VS Code 把上述 JSON 另存为 my-first-mod.mtm，编码 UTF-8，扩展名必须是 .mtm。
+             2. 游戏左侧「🧩 模组中心」→「选择 .mtm 模组文件」→ 选中该文件（安装后默认启用）。
+             3. 在「已安装模组」确认开关为「已启用」，点「← 返回游戏」；重新进入游戏后生效。
+             4. 模组改变地图尺寸后旧存档无法匹配，游戏会自动按新地图开局；
+                切换模组会覆盖现有存档，操作前请先备份。
+
+          4) 一致性：种子预览页与自定义地形页读取同一组已启用模组，
+             同一种子在这两个工具中看到的地图与游戏一致（海岛效果同样显示海域与沙滩）。
+        -->
         <div class="mod-card" style="border-style:dashed">
           <h3>模组兼容性</h3>
-          <p class="mod-desc">模组文件是 JSON 格式，扩展名统一为 <b>.mtm</b>。每个模组可在 <code>effects</code> 中声明效果：<code>mapScale</code> 按比例放大地图（多个模组相乘），<code>seedSalt</code> 用于重新计算种子地形（多个模组按位异或叠加）。因此不同模组可以同时启用。</p>
+          <p class="mod-desc">模组文件是 JSON 格式，扩展名统一为 <b>.mtm</b>。每个模组可在 <code>effects</code> 中声明效果：<code>mapScale</code> 按比例放大地图（多个模组相乘），<code>seedSalt</code> 用于重新计算种子地形（多个模组按位异或叠加），<code>island</code> 开启海岛地形。因此不同模组可以同时启用，「更大的地图」与「海岛地图」叠加时会生成更大的海岛。</p>
         </div>
       </div>
     </div>
@@ -95,6 +141,18 @@
       id:'bigger-map', name:'更大的地图', modVersion:'1.0', type:'map',
       description:'地图宽高各扩大 2 倍，并对种子做异或偏移以生成全新地形。',
       effects:{ mapScale:{ w:2, h:2 }, seedSalt:0x4d544d31 }
+    }
+  },{
+    card:{
+      id:'island-map', name:'海岛地图', version:'1.0', tag:'地形',
+      desc:'在城市最外围 2–6 格生成一圈不规则海域，有海湾与岬角；内侧 1–3 格是沙滩。沙滩外围全部为海域，不会生成任何其他地形。海域与沙滩都是独立地形，均不能建站；沙滩附近有车站后，前往沙滩的客流会明显增加。可与「更大的地图」叠加，生成更大的海岛。',
+      facts:[['海域','外围 2–6 格'],['沙滩','内侧 1–3 格'],['建站','海域/沙滩禁止'],['兼容性','可与其他模组叠加']]
+    },
+    mod:{
+      format:'metroTycoon_mod', version:1,
+      id:'island-map', name:'海岛地图', modVersion:'1.0', type:'terrain',
+      description:'生成环形海岛地形：外圈海域、内侧沙滩；沙滩可达时提升海滨客流。',
+      effects:{ island:true, seedSalt:0x494c534c }
     }
   }];
 

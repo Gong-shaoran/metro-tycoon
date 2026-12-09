@@ -12,10 +12,13 @@ let MAP_W = BASE_MAP_W, MAP_H = BASE_MAP_H;
 let CANVAS_W = MAP_W * TILE, CANVAS_H = MAP_H * TILE;
 let DISPLAY_W = CANVAS_W, DISPLAY_H = CANVAS_H;
 const MOD_KEY = 'metroTycoon_mods';
+const SAVE_LIB_KEY = 'metroTycoon_save_library';
 const STATION_COST = 2400;
 const START_FUNDS = 85000;
 const SEED_MAX = 99999999;
 const CATCHMENT = 3.2;
+const BEACH_CATCHMENT = 4.6;   // 沙滩可由更远的车站服务
+const BEACH_TRIP_CHANCE = 0.45; // 沙滩可达时的目的地偏好
 const DWELL_TIME = 1.6;
 const SAVE_KEY = 'metroTycoon_save_v3';
 const SAVE_VERSION = 3;
@@ -25,7 +28,8 @@ const YEAR_MONTHS = 12;
 
 const TRACK_COST = {
   residential: 200, commercial: 260, industrial: 300,
-  park: 380, water: 600, mountain: 520
+  park: 380, water: 600, mountain: 520,
+  sea: 700, beach: 320
 };
 const LINE_COLORS = ['#ef4444','#3b82f6','#10b981','#f59e0b','#8b5cf6','#ec4899','#06b6d4','#84cc16','#f97316','#14b8a6'];
 const TRAIN_TYPES = {
@@ -35,7 +39,8 @@ const TRAIN_TYPES = {
 };
 // 每月每格轨道维修费：水域最贵，山区其次，其余较低
 const TRACK_MAINT = {
-  water:120, mountain:80, park:40, industrial:30, commercial:25, residential:20
+  water:120, mountain:80, park:40, industrial:30, commercial:25, residential:20,
+  sea:140, beach:55
 };
 const ACHIEVEMENTS = [
   { id:'first_line', icon:'🚇', name:'初次通车', desc:'建成一条至少 2 站且配有列车的线路',
@@ -78,7 +83,7 @@ const TUTORIAL_STEPS = [
     <ol>
       <li>在左侧选择「🚉 建造车站」工具（快捷键 <b>2</b>）。</li>
       <li>在有建筑的格子上点击建站，每座 <b>¥2,400</b>。</li>
-      <li><b>水域、公园、山区</b>不能建站，鼠标悬停会提示地块类型。</li>
+      <li><b>水域、公园、山区</b>不能建站；启用海岛模组后，海域与沙滩也不能建站，但沙滩附近有车站会吸引更多游客。</li>
       <li>一座车站吸引周围 <b>3 格</b> 内的客流，覆盖住宅区与商业区/工业区才能形成通勤。</li>
     </ol>
     <div class="callout">建议先建 3–5 座站，把住宅区和商业区连起来，不要一开始铺满全图。</div>` },
@@ -139,6 +144,16 @@ const TUTORIAL_STEPS = [
       <li>观察候车人数与收入，逐步加站、加车或开第二条线。</li>
     </ol>
     <div class="callout">记住：跨水域和山区的造价与维修都更贵，但往往值得。祝你好运！</div>` },
+  { title:'第 10 页：模组中心', body:`
+    <p>从左侧菜单最下方的「🧩 模组中心」进入，可以给游戏扩展地图与地形。</p>
+    <ol>
+      <li>在模组中心下载官方模组，得到 <b>.mtm</b> 文件，再点「选择 .mtm 模组文件」安装。</li>
+      <li>在「已安装模组」列表里开关或移除模组；多个模组的效果会叠加。</li>
+      <li>「更大的地图」把地图放大到 <b>96×64</b>；「海岛地图」在城区外围生成海域与沙滩，沙滩外围只有海域，沙滩附近有车站会带来更多海滨客流。</li>
+      <li>安装、启用、停用或移除模组都会覆盖现有存档，操作前会弹出确认；效果需返回游戏重新进入后生效。</li>
+      <li>启用模组后，种子预览与自定义地形工具也会按相同的模组效果显示地图。</li>
+    </ol>
+    <button class="btn" data-tut-open="mods">🧩 打开模组中心</button>` },
 ];
 let tutIndex = 0;
 function renderTutorial(){
@@ -166,7 +181,7 @@ function freshState() {
   return {
     funds: START_FUNDS,
     tiles: [], stations: [], lines: [], trains: [],
-    connected: [], connectedByType: {residential:[],commercial:[],industrial:[]},
+    connected: [], connectedByType: {residential:[],commercial:[],industrial:[],beach:[]},
     prefix: [], totalWeight: 0, spawnAcc: 0,
     stationLines: new Map(),
     settings: { speed: 1, fare: 1, demand: 1, opcost: 1 },
@@ -199,11 +214,12 @@ function installedMods(){
 }
 function activeMods(){ return installedMods().filter(x=>x.enabled).map(x=>x.mod); }
 function getModEffects(mods){
-  const fx={ scaleW:1, scaleH:1, salt:0 };
+  const fx={ scaleW:1, scaleH:1, salt:0, island:false };
   for(const m of (mods||[])){
     const e=m.effects||{};
     if(e.mapScale){ fx.scaleW*=e.mapScale.w||1; fx.scaleH*=e.mapScale.h||1; }
     if(e.seedSalt) fx.salt=(fx.salt^(e.seedSalt>>>0))>>>0;
+    if(e.island) fx.island=true;
   }
   return fx;
 }
@@ -252,7 +268,8 @@ function floater(x,y,text,color){ S.floaters.push({x,y,text,color,life:1}); }
 
 // ---------- 地图生成 / 地形缓存 ----------
 function generateMap(){
-  S.tiles = TERRAIN.generateTiles(effectiveSeed(S.seed), MAP_W, MAP_H);
+  const fx=getModEffects(S.mods||activeMods());
+  S.tiles = TERRAIN.generateTiles(effectiveSeed(S.seed), MAP_W, MAP_H, { island:fx.island });
   buildTerrainCanvas();
 }
 
@@ -270,12 +287,35 @@ function buildTerrainCanvas(){
 // ---------- 覆盖区 / 客流权重 ----------
 function refreshCoverage(){
   S.connected = [];
-  S.connectedByType = {residential:[],commercial:[],industrial:[]};
+  S.connectedByType = {residential:[],commercial:[],industrial:[],beach:[]};
   S.prefix = [];
   S.totalWeight = 0;
+  // 沙滩附近的居民出行意愿更高
+  const nearBeach = new Uint8Array(MAP_W*MAP_H);
   for(let y=0;y<MAP_H;y++) for(let x=0;x<MAP_W;x++){
-    const t = S.tiles[tileIdx(x,y)];
+    if(S.tiles[tileIdx(x,y)].type!=='beach') continue;
+    for(let dy=-3;dy<=3;dy++) for(let dx=-3;dx<=3;dx++){
+      const nx=x+dx, ny=y+dy;
+      if(inMap(nx,ny)) nearBeach[tileIdx(nx,ny)]=1;
+    }
+  }
+  for(let y=0;y<MAP_H;y++) for(let x=0;x<MAP_W;x++){
+    const i=tileIdx(x,y);
+    const t = S.tiles[i];
     t.stationId = null;
+    // 沙滩本身不能建站，但沙滩附近 4.6 格内有车站即可成为出行目的地
+    if(t.type==='beach'){
+      let best = BEACH_CATCHMENT, bestId = null;
+      for(const st of S.stations){
+        const d = Math.hypot(st.x-x, st.y-y);
+        if(d <= best){ best = d; bestId = st.id; }
+      }
+      if(bestId!==null){
+        t.stationId = bestId;
+        S.connectedByType.beach.push({ x, y, type:'beach', size:6+((x*7+y*11)%5), stationId:bestId });
+      }
+      continue;
+    }
     if(!BUILDABLE(t.type) || t.size===0) continue;
     let best = CATCHMENT, bestId = null;
     for(const st of S.stations){
@@ -287,7 +327,7 @@ function refreshCoverage(){
     const item = { x, y, type:t.type, size:t.size, stationId:bestId };
     S.connected.push(item);
     S.connectedByType[t.type].push(item);
-    S.totalWeight += t.size/5;
+    S.totalWeight += (t.size/5)*(nearBeach[i]?1.25:1);
     S.prefix.push(S.totalWeight);
   }
   S.spawnAcc = Math.min(S.spawnAcc, 10);
@@ -421,8 +461,10 @@ function findRoute(a, b){
 // ---------- 乘客 ----------
 function spawnPassenger(tile){
   const types = ['residential','commercial','industrial'].filter(t=>t!==tile.type);
+  const beach = S.connectedByType.beach || [];
   for(let attempt=0; attempt<3; attempt++){
-    const destType = pick(types);
+    // 沙滩附近有车站时，前往沙滩的乘客明显增多
+    const destType = (beach.length && Math.random()<BEACH_TRIP_CHANCE) ? 'beach' : pick(types);
     const list = S.connectedByType[destType];
     if(!list || !list.length) continue;
     const dest = pick(list);
@@ -594,7 +636,7 @@ function trackSegmentCost(a, b){
 
 function getTrackStats(){
   if(!S.trackStatsDirty && S.trackStats) return S.trackStats;
-  const counts = {water:0,mountain:0,park:0,industrial:0,commercial:0,residential:0};
+  const counts = {water:0,mountain:0,park:0,industrial:0,commercial:0,residential:0,sea:0,beach:0};
   let total = 0;
   const addSegment = (a,b)=>{
     if(!a||!b) return;
@@ -629,7 +671,9 @@ function buildStation(x,y){
   if(!inMap(x,y)) return;
   const t = S.tiles[tileIdx(x,y)];
   if(!BUILDABLE(t.type)){
-    toast(t.type==='mountain' ? '山区地质不稳，无法建站' : '此处无法建造车站', true);
+    const msg={ mountain:'山区地质不稳，无法建站', water:'水域无法建站',
+                sea:'海域无法建站', beach:'沙滩无法建站，请在附近陆地建站', park:'公园无法建站' };
+    toast(msg[t.type] || '此处无法建造车站', true);
     return;
   }
   if(S.stations.some(s=>s.x===x && s.y===y)){ toast('这里已经有车站了', true); return; }
@@ -964,7 +1008,7 @@ function renderInspector(){
     box.innerHTML=`<div class="empty-tip">
       <div class="big">🚇</div><p>欢迎来到地铁大亨！</p>
       <p class="dim">建站 → 连线 → 买车，开始你的地铁帝国。</p>
-      <p class="dim" style="margin-top:16px">地图 ${MAP_W}×${MAP_H}${S.mods.length?'（已启用 '+S.mods.length+' 个模组）':''}，用下方缩放条调整视野；水域、公园、山区不能设站。</p>
+      <p class="dim" style="margin-top:16px">地图 ${MAP_W}×${MAP_H}${S.mods.length?'（已启用 '+S.mods.length+' 个模组）':''}，用下方缩放条调整视野；水域、公园、山区、海域、沙滩不能设站。</p>
     </div>`;
     return;
   }
@@ -1181,6 +1225,87 @@ function checkMtm(file){
   if(!file || !/\.mtm$/i.test(file.name||'')){ toast('只能导入 .mtm 文件',true); return false; }
   return true;
 }
+
+// ---------- 存档库（保存在浏览器本地） ----------
+function librarySaves(){
+  try{
+    const a=JSON.parse(localStorage.getItem(SAVE_LIB_KEY)||'[]');
+    return Array.isArray(a)?a.filter(x=>x&&x.id&&x.data):[];
+  }catch(e){ return []; }
+}
+function storeLibrary(a){ localStorage.setItem(SAVE_LIB_KEY,JSON.stringify(a)); }
+function libSize(n){
+  return n>=1048576 ? (n/1048576).toFixed(1)+' MB' : Math.max(1,Math.round(n/1024))+' KB';
+}
+function renderSaveLibrary(){
+  const list=librarySaves();
+  const bytes=list.reduce((a,x)=>a+(x.size||JSON.stringify(x.data).length),0);
+  $('lib-status').textContent=list.length
+    ? '已存储 '+list.length+' 个存档 · 约 '+libSize(bytes)+' · 仅保存在此浏览器'
+    : '尚未存储存档';
+  $('lib-list').innerHTML=list.length ? list.map(x=>`
+    <div class="lib-row">
+      <div class="info">
+        <span class="name">${esc(x.name||'未命名存档')}</span>
+        <span class="meta">${new Date(x.date||Date.now()).toLocaleString('zh-CN',{hour12:false})} · ${libSize(x.size||0)} · 第 ${x.data.year||1} 年 ${x.data.month||1} 月 · ${fmt(x.data.funds||0)}</span>
+      </div>
+      <button class="btn small" data-lib-act="download" data-lib-id="${esc(x.id)}">下载</button>
+      <button class="btn small" data-lib-act="import" data-lib-id="${esc(x.id)}">导入</button>
+      <button class="btn small danger" data-lib-act="delete" data-lib-id="${esc(x.id)}">删除</button>
+    </div>`).join('')
+    : '<div class="dim" style="font-size:11px">存档库为空，点击上方按钮上传 .mtm 存档。</div>';
+}
+function uploadToLibrary(file){
+  if(!checkMtm(file)) return;
+  const reader=new FileReader();
+  reader.onload=()=>{
+    try{
+      const d=JSON.parse(reader.result);
+      if(!d || d.version!==SAVE_VERSION || !Array.isArray(d.tiles)) throw new Error('不是有效的存档文件');
+      const list=librarySaves();
+      list.unshift({
+        id:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,7),
+        name:(file.name||'存档').replace(/\.mtm$/i,''),
+        date:Date.now(), size:JSON.stringify(d).length, data:d
+      });
+      try{ storeLibrary(list); }catch(e){ toast('浏览器存储空间不足，无法保存',true); return; }
+      renderSaveLibrary();
+      toast('已存入存档库：'+(file.name||'存档'));
+    }catch(e){ toast('存档无效：'+e.message,true); }
+  };
+  reader.onerror=()=>toast('读取文件失败',true);
+  reader.readAsText(file);
+}
+function downloadLibrarySave(id){
+  const x=librarySaves().find(v=>v.id===id); if(!x) return;
+  try{
+    const name=(x.name||'存档').replace(/\.mtm$/i,'')+'.mtm';
+    const blob=new Blob([JSON.stringify(x.data,null,2)],{type:'application/json'});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url; a.download=name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    toast('已下载 '+name);
+  }catch(e){ toast('下载失败：'+e.message,true); }
+}
+function importLibrarySave(id){
+  const x=librarySaves().find(v=>v.id===id); if(!x) return;
+  if(!confirm('导入「'+(x.name||'存档')+'」并覆盖当前进度？')) return;
+  try{
+    loadState(x.data);
+    autosave();
+    $('modal-savelib').classList.add('hidden');
+    toast('已导入存档：'+(x.name||'存档'));
+  }catch(e){ toast('存档无效：'+e.message,true); }
+}
+function deleteLibrarySave(id){
+  const x=librarySaves().find(v=>v.id===id); if(!x) return;
+  if(!confirm('从存档库删除「'+(x.name||'存档')+'」？此操作不可恢复。')) return;
+  try{ storeLibrary(librarySaves().filter(v=>v.id!==id)); }
+  catch(e){ toast('删除失败：'+e.message,true); return; }
+  renderSaveLibrary(); toast('已从存档库删除');
+}
 function importSave(file){
   if(!checkMtm(file)) return;
   const reader=new FileReader();
@@ -1341,7 +1466,7 @@ $('btn-achievements').onclick=()=>{
 };
 $('btn-closeach').onclick=()=>$('modal-achievements').classList.add('hidden');
 $('btn-achok').onclick=()=>$('modal-achievements').classList.add('hidden');
-['modal-help','modal-achievements','modal-tutorial'].forEach(id=>{
+['modal-help','modal-achievements','modal-tutorial','modal-savelib'].forEach(id=>{
   const m=$(id);
   m.addEventListener('click', e=>{ if(e.target===m) m.classList.add('hidden'); });
 });
@@ -1352,6 +1477,7 @@ $('btn-open-editor').onclick=()=>{
   window.open('terrain-editor.html?seed='+S.seed, '_blank', 'noopener');
 };
 $('btn-open-tutorial').onclick=openTutorial;
+$('btn-mod-tut').onclick=()=>{ openTutorial(); tutIndex=TUTORIAL_STEPS.length-1; renderTutorial(); };
 $('btn-mods').onclick=()=>window.open('mods.html','_blank','noopener');
 $('btn-tutclose').onclick=()=>$('modal-tutorial').classList.add('hidden');
 $('btn-tutprev').onclick=()=>{ if(tutIndex>0){ tutIndex--; renderTutorial(); } };
@@ -1362,8 +1488,9 @@ $('btn-tutnext').onclick=()=>{
 $('tut-body').addEventListener('click', e=>{
   const b=e.target.closest('[data-tut-open]');
   if(!b) return;
-  const file=b.dataset.tutOpen==='preview' ? 'seed-preview.html' : 'terrain-editor.html';
-  window.open(file+'?seed='+S.seed, '_blank', 'noopener');
+  const which=b.dataset.tutOpen;
+  const file=which==='preview' ? 'seed-preview.html' : which==='mods' ? 'mods.html' : 'terrain-editor.html';
+  window.open(file==='mods.html' ? file : file+'?seed='+S.seed, '_blank', 'noopener');
 });
 
 $('btn-zoomin').onclick=()=>setZoom(S.zoom*1.25);
@@ -1372,6 +1499,21 @@ $('rng-zoom').oninput=e=>setZoom(+e.target.value/100);
 $('btn-zoomfit').onclick=fitZoom;
 
 $('btn-export').onclick=exportSave;
+$('btn-savelib').onclick=()=>{ renderSaveLibrary(); $('modal-savelib').classList.remove('hidden'); };
+$('btn-savelib-close').onclick=()=>$('modal-savelib').classList.add('hidden');
+$('btn-savelib-ok').onclick=()=>$('modal-savelib').classList.add('hidden');
+$('btn-lib-upload').onclick=()=>$('file-lib').click();
+$('file-lib').onchange=e=>{
+  const file=e.target.files[0]; e.target.value='';
+  if(file) uploadToLibrary(file);
+};
+$('lib-list').addEventListener('click',e=>{
+  const b=e.target.closest('[data-lib-act]'); if(!b) return;
+  const id=b.dataset.libId;
+  if(b.dataset.libAct==='download') downloadLibrarySave(id);
+  if(b.dataset.libAct==='import') importLibrarySave(id);
+  if(b.dataset.libAct==='delete') deleteLibrarySave(id);
+});
 $('btn-import').onclick=()=>$('file-import').click();
 $('file-import').onchange=e=>{
   const file=e.target.files[0];

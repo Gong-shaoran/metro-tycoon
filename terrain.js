@@ -16,12 +16,15 @@
     park:        { ground:'#123d2a', building:'#22c55e' },
     water:       { ground:'#082f49', building:'#0ea5e9' },
     mountain:    { ground:'#3d3a35', building:'#9ca3af' },
+    sea:         { ground:'#06263f', building:'#0284c7' },
+    beach:       { ground:'#8a7147', building:'#f0d9a8' },
   };
   const ZONE_NAMES = {
     residential:'住宅区', commercial:'商业区', industrial:'工业区',
-    park:'公园', water:'水域', mountain:'山区'
+    park:'公园', water:'水域', mountain:'山区',
+    sea:'海域', beach:'沙滩'
   };
-  const BUILDABLE = t => t!=='water' && t!=='park' && t!=='mountain';
+  const BUILDABLE = t => t!=='water' && t!=='park' && t!=='mountain' && t!=='sea' && t!=='beach';
 
   function mulberry32(a){
     return function(){
@@ -119,10 +122,64 @@
     return false;
   }
 
-  // 生成一个种子对应的地块；可传入模组扩展后的宽高
-  function generateTiles(seed, W, H){
+  // ---------- 海岛地形：外圈海域 + 内侧沙滩 ----------
+  // 低频平滑噪声，让海岸线呈现海湾与岬角，而不是规整的矩形
+  function noiseField(rng, W, H, cell){
+    const gw=Math.ceil(W/cell)+2, gh=Math.ceil(H/cell)+2;
+    const vals=new Float32Array(gw*gh);
+    for(let i=0;i<vals.length;i++) vals[i]=rng()*2-1;
+    const smooth=t=>t*t*(3-2*t);
+    return (x,y)=>{
+      const gx=x/cell, gy=y/cell;
+      const x0=Math.floor(gx), y0=Math.floor(gy);
+      const tx=smooth(gx-x0), ty=smooth(gy-y0);
+      const a=vals[y0*gw+x0]*(1-tx)+vals[y0*gw+x0+1]*tx;
+      const b=vals[(y0+1)*gw+x0]*(1-tx)+vals[(y0+1)*gw+x0+1]*tx;
+      return a*(1-ty)+b*ty;
+    };
+  }
+
+  function buildIslandMasks(rng, W, H){
+    const n=W*H;
+    const sea=new Uint8Array(n), beach=new Uint8Array(n);
+    const baseSea=2+Math.floor(rng()*5);      // 2–6 格
+    const baseBeach=1+Math.floor(rng()*3);    // 1–3 格
+    const coast=noiseField(rng,W,H,Math.max(5,Math.round(Math.min(W,H)/5)));
+    const detail=noiseField(rng,W,H,3);
+    const shore=noiseField(rng,W,H,Math.max(4,Math.round(Math.min(W,H)/7)));
+    for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+      const i=y*W+x;
+      const edge=Math.min(x+0.5, W-x-0.5, y+0.5, H-y-0.5);
+      const seaW=Math.max(2,Math.min(6, baseSea+coast(x,y)*1.9+detail(x,y)*0.7));
+      if(edge<=seaW){ sea[i]=1; continue; }
+      const beachW=Math.max(1,Math.min(3, baseBeach+shore(x,y)*1.1+detail(x,y)*0.5));
+      if(edge-seaW<=beachW) beach[i]=1;
+    }
+    // 补齐沙滩带：噪声会让海岸宽度起伏，可能出现陆地直接紧贴海域的缺口。
+    // 凡是与海域相邻的非海域格子都补成沙滩，确保沙滩外围只有海域。
+    const patch=new Uint8Array(n);
+    for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+      const i=y*W+x;
+      if(sea[i]||beach[i]) continue;
+      let nearSea=false;
+      for(let dy=-1;dy<=1&&!nearSea;dy++) for(let dx=-1;dx<=1;dx++){
+        if(!dx&&!dy) continue;
+        const nx=x+dx, ny=y+dy;
+        if(nx<0||ny<0||nx>=W||ny>=H) continue;
+        if(sea[ny*W+nx]){ nearSea=true; break; }
+      }
+      if(nearSea) patch[i]=1;
+    }
+    for(let i=0;i<n;i++) if(patch[i]) beach[i]=1;
+    // 沙滩外围一律保持为海域：不生成离岸礁石等任何陆地地形
+    return { sea, beach };
+  }
+
+  // 生成一个种子对应的地块；可传入模组扩展后的宽高与模组选项
+  function generateTiles(seed, W, H, opts){
     W = Math.max(8, Math.floor(W||MAP_W));
     H = Math.max(8, Math.floor(H||MAP_H));
+    const islandMasks = (opts && opts.island) ? buildIslandMasks(mulberry32((seed^0x5f3a7c1d)>>>0), W, H) : null;
     const tiles = [];
     const rng = mulberry32(seed);
     const pickR = arr => arr[Math.floor(rng()*arr.length)];
@@ -165,6 +222,11 @@
           if(rng() < 0.09) bt = pickR(['residential','commercial','industrial','park']);
           type = bt;
         }
+        if(islandMasks){
+          const i=y*W+x;
+          if(islandMasks.sea[i]) type='sea';
+          else if(islandMasks.beach[i]) type=isWater?'water':'beach';
+        }
         const size = BUILDABLE(type) ? 1 + Math.floor(rng()*9) : 0;
         tiles.push({ type, size, acc:0, stationId:null });
       }
@@ -184,13 +246,21 @@
       ctx.fillRect(px,py,TILE,TILE);
       ctx.strokeStyle = 'rgba(255,255,255,.035)';
       ctx.strokeRect(px+.5,py+.5,TILE-1,TILE-1);
-      if(t.type==='water'){
-        ctx.strokeStyle='rgba(125,211,252,.20)'; ctx.lineWidth=1;
+      if(t.type==='water' || t.type==='sea'){
+        ctx.strokeStyle=t.type==='sea'?'rgba(125,211,252,.15)':'rgba(125,211,252,.20)';
+        ctx.lineWidth=1;
+        const ph=((x*7+y*11)%5)*0.6;
         for(let k=0;k<2;k++){
           ctx.beginPath();
           ctx.moveTo(px+4, py+12+k*11);
-          ctx.quadraticCurveTo(px+TILE/2, py+8+k*11, px+TILE-4, py+12+k*11);
+          ctx.quadraticCurveTo(px+TILE/2, py+8+k*11+ph, px+TILE-4, py+12+k*11);
           ctx.stroke();
+        }
+      } else if(t.type==='beach'){
+        ctx.fillStyle='rgba(255,236,180,.35)';
+        for(let k=0;k<3;k++){
+          const sx=px+7+((x*13+k*9)%20), sy=py+8+((y*11+k*7)%20);
+          ctx.fillRect(sx,sy,2,2);
         }
       } else if(t.type==='park'){
         ctx.fillStyle='rgba(34,197,94,.45)';

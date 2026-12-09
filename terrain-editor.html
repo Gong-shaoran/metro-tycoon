@@ -95,7 +95,7 @@
       <h3>地形统计</h3>
       <div id="stats"></div>
       <h3 style="margin-top:18px">说明</h3>
-      <p class="hint">先载入一个种子地形，再用笔刷在其基础上修改。水域、公园、山区不可建站；轨道造价按经过的地块类型计算。</p>
+      <p class="hint">先载入一个种子地形，再用笔刷在其基础上修改。水域、公园、山区、海域、沙滩不可建站；轨道造价按经过的地块类型计算。</p>
       <p class="hint" style="margin-top:10px">运营参数会一同写入导出的地形文件，导入游戏后直接生效。用种子生成的地形参数默认均为 1.0。</p>
     </aside>
   </div>
@@ -117,12 +117,12 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const canvas=$('map'), ctx=canvas.getContext('2d');
-  const ZONES=['residential','commercial','industrial','park','water','mountain'];
+  const ZONES=['residential','commercial','industrial','park','water','mountain','sea','beach'];
   let tiles=[], seed=null, zone='residential', brush=2, painting=false;
   let W=TERRAIN.MAP_W, H=TERRAIN.MAP_H;
 
   function modEffects(){
-    let sw=1, sh=1, salt=0;
+    let sw=1, sh=1, salt=0, island=false;
     try{
       const a=JSON.parse(localStorage.getItem('metroTycoon_mods')||'[]');
       for(const x of a){
@@ -130,9 +130,10 @@
         const e=x.mod.effects||{};
         if(e.mapScale){ sw*=e.mapScale.w||1; sh*=e.mapScale.h||1; }
         if(e.seedSalt) salt=(salt^(e.seedSalt>>>0))>>>0;
+        if(e.island) island=true;
       }
     }catch(e){}
-    return { sw, sh, salt };
+    return { sw, sh, salt, island };
   }
   const fx=modEffects();
   W=Math.max(8,Math.round(TERRAIN.MAP_W*fx.sw));
@@ -141,7 +142,7 @@
   const viewScale=Math.min(1, 1728/logicalW, 1152/logicalH);
   canvas.width=Math.round(logicalW*viewScale);
   canvas.height=Math.round(logicalH*viewScale);
-  $('ed-size').textContent=W+' × '+H+(fx.salt?'（模组）':'');
+  $('ed-size').textContent=W+' × '+H+((fx.salt||fx.island)?'（模组）':'');
   function mapSeed(s){ return fx.salt ? ((s^fx.salt)%TERRAIN.SEED_MAX)+1 : s; }
 
   const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
@@ -185,7 +186,7 @@
   function loadSeed(s){
     if(!Number.isInteger(s)||s<1||s>TERRAIN.SEED_MAX){ toast('种子必须是 1 – 99,999,999 的整数',true); return; }
     seed=s;
-    tiles=TERRAIN.generateTiles(mapSeed(s), W, H);
+    tiles=TERRAIN.generateTiles(mapSeed(s), W, H, { island:fx.island });
     $('inp-seed').value=s;
     $('ed-seed').textContent=s;
     $('ed-status').textContent='种子地形';
