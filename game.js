@@ -13,18 +13,21 @@ let CANVAS_W = MAP_W * TILE, CANVAS_H = MAP_H * TILE;
 let DISPLAY_W = CANVAS_W, DISPLAY_H = CANVAS_H;
 const MOD_KEY = 'metroTycoon_mods';
 const SAVE_LIB_KEY = 'metroTycoon_save_library';
-const STATION_COST = 2400;
-const START_FUNDS = 85000;
-const SEED_MAX = 99999999;
-const CATCHMENT = 3.2;
-const BEACH_CATCHMENT = 4.6;   // 沙滩可由更远的车站服务
-const BEACH_TRIP_CHANCE = 0.45; // 沙滩可达时的目的地偏好
-const DWELL_TIME = 1.6;
+// 以下运营常量可由模组 effects.params 覆盖，因此使用 let
+let STATION_COST = 2400;
+let START_FUNDS = 85000;
+let SEED_MAX = 99999999;
+let CATCHMENT = 3.2;
+let BEACH_CATCHMENT = 4.6;   // 沙滩可由更远的车站服务
+let BEACH_TRIP_CHANCE = 0.45; // 沙滩可达时的目的地偏好
+let DWELL_TIME = 1.6;
 const SAVE_KEY = 'metroTycoon_save_v3';
 const SAVE_VERSION = 3;
-const DAY_SECONDS = 120;
-const MONTH_DAYS = 2;
-const YEAR_MONTHS = 12;
+let DAY_SECONDS = 120;
+let MONTH_DAYS = 2;
+let YEAR_MONTHS = 12;
+// 默认运营参数，同样允许模组覆盖
+let DEFAULT_SETTINGS = { speed:1, fare:1, demand:1, opcost:1 };
 
 const TRACK_COST = {
   residential: 200, commercial: 260, industrial: 300,
@@ -150,8 +153,9 @@ const TUTORIAL_STEPS = [
       <li>在模组中心下载官方模组，得到 <b>.mtm</b> 文件，再点「选择 .mtm 模组文件」安装。</li>
       <li>在「已安装模组」列表里开关或移除模组；多个模组的效果会叠加。</li>
       <li>「更大的地图」把地图放大到 <b>96×64</b>；「海岛地图」在城区外围生成海域与沙滩，沙滩外围只有海域，沙滩附近有车站会带来更多海滨客流。</li>
+      <li>模组是任意 JSON 对象，除地形效果外还能在 <code>effects</code> 中覆盖建站费、造价、列车参数、票价、配色等任意游戏参数；未知字段也不会报错。</li>
       <li>安装、启用、停用或移除模组都会覆盖现有存档，操作前会弹出确认；效果需返回游戏重新进入后生效。</li>
-      <li>启用模组后，种子预览与自定义地形工具也会按相同的模组效果显示地图。</li>
+      <li>启用模组后，种子预览与自定义地形工具也会按相同的模组效果显示地图。完整字段说明写在 <code>mods.html</code> 源码注释中。</li>
     </ol>
     <button class="btn" data-tut-open="mods">🧩 打开模组中心</button>` },
 ];
@@ -184,7 +188,8 @@ function freshState() {
     connected: [], connectedByType: {residential:[],commercial:[],industrial:[],beach:[]},
     prefix: [], totalWeight: 0, spawnAcc: 0,
     stationLines: new Map(),
-    settings: { speed: 1, fare: 1, demand: 1, opcost: 1 },
+    settings: { ...DEFAULT_SETTINGS },
+    custom: {},
     stats: { income: 0, expense: 0, delivered: 0 },
     time: 0, day: 1, month: 1, year: 1, lastMonthIdx: 0, lastYearIdx: 0, paused: false,
     achievements: [], trackStatsDirty: true, trackStats: null,
@@ -222,6 +227,124 @@ function getModEffects(mods){
     if(e.island) fx.island=true;
   }
   return fx;
+}
+// ---------- 通用模组参数接口 ----------
+// 基础值快照：每次开局 / 读档前复位，再按已启用模组顺序叠加。
+// 模组可以在 effects 里直接写任意参数，也可以写在 effects.params 里。
+const SCALAR_NAMES = ['STATION_COST','START_FUNDS','SEED_MAX','CATCHMENT',
+  'BEACH_CATCHMENT','BEACH_TRIP_CHANCE','DWELL_TIME','DAY_SECONDS','MONTH_DAYS','YEAR_MONTHS'];
+const BASE_CONFIG = {
+  STATION_COST, START_FUNDS, SEED_MAX, CATCHMENT, BEACH_CATCHMENT,
+  BEACH_TRIP_CHANCE, DWELL_TIME, DAY_SECONDS, MONTH_DAYS, YEAR_MONTHS,
+  DEFAULT_SETTINGS: {...DEFAULT_SETTINGS},
+  TRACK_COST: {...TRACK_COST},
+  TRACK_MAINT: {...TRACK_MAINT},
+  TRAIN_TYPES: JSON.parse(JSON.stringify(TRAIN_TYPES))
+};
+let MOD_CONFIG = {};
+function resetConfig(){
+  STATION_COST=BASE_CONFIG.STATION_COST;
+  START_FUNDS=BASE_CONFIG.START_FUNDS;
+  SEED_MAX=BASE_CONFIG.SEED_MAX;
+  CATCHMENT=BASE_CONFIG.CATCHMENT;
+  BEACH_CATCHMENT=BASE_CONFIG.BEACH_CATCHMENT;
+  BEACH_TRIP_CHANCE=BASE_CONFIG.BEACH_TRIP_CHANCE;
+  DWELL_TIME=BASE_CONFIG.DWELL_TIME;
+  DAY_SECONDS=BASE_CONFIG.DAY_SECONDS;
+  MONTH_DAYS=BASE_CONFIG.MONTH_DAYS;
+  YEAR_MONTHS=BASE_CONFIG.YEAR_MONTHS;
+  DEFAULT_SETTINGS={...BASE_CONFIG.DEFAULT_SETTINGS};
+  for(const k of Object.keys(TRACK_COST)){
+    if(k in BASE_CONFIG.TRACK_COST) TRACK_COST[k]=BASE_CONFIG.TRACK_COST[k]; else delete TRACK_COST[k];
+  }
+  for(const k of Object.keys(TRACK_MAINT)){
+    if(k in BASE_CONFIG.TRACK_MAINT) TRACK_MAINT[k]=BASE_CONFIG.TRACK_MAINT[k]; else delete TRACK_MAINT[k];
+  }
+  for(const k of Object.keys(TRAIN_TYPES)){
+    if(k in BASE_CONFIG.TRAIN_TYPES) TRAIN_TYPES[k]={...BASE_CONFIG.TRAIN_TYPES[k]}; else delete TRAIN_TYPES[k];
+  }
+  if(TERRAIN.resetParams) TERRAIN.resetParams();
+}
+function assignPath(root, path, value, allowNew=false){
+  const parts=String(path).split('.');
+  let cur=root;
+  for(let i=0;i<parts.length-1;i++){
+    const key=parts[i];
+    if(!cur[key] || typeof cur[key]!=='object') return false;
+    cur=cur[key];
+  }
+  const last=parts[parts.length-1];
+  if(!(last in cur)){
+    if(!allowNew) return false;
+    // 允许模组新增字段（例如新的车型 TRAIN_TYPES.monorail）
+    cur[last] = (value && typeof value==='object') ? JSON.parse(JSON.stringify(value)) : value;
+    return true;
+  }
+  if(typeof cur[last]==='number'){
+    const n=Number(value);
+    if(!Number.isFinite(n)) return false;
+    cur[last]=n;
+  } else cur[last]=value;
+  return true;
+}
+function applyParam(key, value){
+  const k=String(key);
+  if(SCALAR_NAMES.includes(k)){
+    const n=Number(value); if(!Number.isFinite(n)) return false;
+    switch(k){
+      case 'STATION_COST': STATION_COST=n; break;
+      case 'START_FUNDS': START_FUNDS=n; break;
+      case 'SEED_MAX': SEED_MAX=n; break;
+      case 'CATCHMENT': CATCHMENT=n; break;
+      case 'BEACH_CATCHMENT': BEACH_CATCHMENT=n; break;
+      case 'BEACH_TRIP_CHANCE': BEACH_TRIP_CHANCE=n; break;
+      case 'DWELL_TIME': DWELL_TIME=n; break;
+      case 'DAY_SECONDS': DAY_SECONDS=n; break;
+      case 'MONTH_DAYS': MONTH_DAYS=n; break;
+      case 'YEAR_MONTHS': YEAR_MONTHS=n; break;
+    }
+    return true;
+  }
+  if(k==='zoneColors'||k==='ZONE_COLORS'){
+    if(TERRAIN.applyParams) TERRAIN.applyParams({zoneColors:value});
+    return true;
+  }
+  if((k==='TRACK_COST'||k==='TRACK_MAINT'||k==='TRAIN_TYPES') && value && typeof value==='object'){
+    const target=k==='TRACK_COST'?TRACK_COST:k==='TRACK_MAINT'?TRACK_MAINT:TRAIN_TYPES;
+    for(const [name,v] of Object.entries(value)) assignPath(target,name,v,true);
+    return true;
+  }
+  if((k==='settings'||k==='DEFAULT_SETTINGS') && value && typeof value==='object'){
+    for(const [name,v] of Object.entries(value)) assignPath(DEFAULT_SETTINGS,name,v);
+    return true;
+  }
+  const prefixes=[['TRACK_COST.',TRACK_COST],['TRACK_MAINT.',TRACK_MAINT],
+    ['TRAIN_TYPES.',TRAIN_TYPES],['settings.',DEFAULT_SETTINGS],['DEFAULT_SETTINGS.',DEFAULT_SETTINGS]];
+  for(const [prefix,root] of prefixes){
+    if(k.startsWith(prefix)) return assignPath(root,k.slice(prefix.length),value, prefix==='TRAIN_TYPES.');
+  }
+  for(const root of [TRACK_COST,TRACK_MAINT,TRAIN_TYPES,DEFAULT_SETTINGS]){
+    if(assignPath(root,k,value)) return true;
+  }
+  return false; // 未知字段仍会被保留在 MOD_CONFIG 中，不会导致模组被拒绝
+}
+function applyModConfig(mods){
+  resetConfig();
+  const merged={};
+  for(const m of (mods||activeMods())){
+    const e=(m && m.effects)||{};
+    for(const [k,v] of Object.entries(e)){
+      if(k==='mapScale'||k==='seedSalt'||k==='island'||k==='params') continue;
+      merged[k]=v;
+    }
+    if(e.params && typeof e.params==='object'){
+      for(const [k,v] of Object.entries(e.params)) merged[k]=v;
+    }
+  }
+  for(const [k,v] of Object.entries(merged)) applyParam(k,v);
+  MOD_CONFIG=merged;
+  window.MOD_CONFIG=merged;
+  return merged;
 }
 function applyMapGeometry(){
   const fx=getModEffects(activeMods());
@@ -847,6 +970,15 @@ function fitZoom(){
 function draw(){
   ctx.setTransform(DISPLAY_W/CANVAS_W,0,0,DISPLAY_H/CANVAS_H,0,0);
   ctx.clearRect(0,0,CANVAS_W,CANVAS_H);
+  // 数字按屏幕像素恒定大小绘制：画布 CSS 宽度 = CANVAS_W * zoom，
+  // 因此逻辑字号 F 对应的屏幕像素就是 F * zoom，取 F = 目标字号 / zoom。
+  // 这样 0.5× / 4 倍大地图下数字都保持约 11px，不会被缩成模糊小点。
+  const uiK = clamp(1/Math.max(0.15,S.zoom), 0.5, 4);
+  const uiFont = px => 'bold '+Math.max(6,Math.round(px*uiK))+'px system-ui, sans-serif';
+  const strokeNum = (text,x,y)=>{
+    ctx.lineJoin='round'; ctx.lineWidth=Math.max(2,2*uiK);
+    ctx.strokeStyle='rgba(2,6,23,.85)'; ctx.strokeText(text,x,y);
+  };
   if(S.terrain) ctx.drawImage(S.terrain,0,0,CANVAS_W,CANVAS_H);
   // 线路
   for(const line of S.lines){
@@ -900,11 +1032,14 @@ function draw(){
       ctx.fillStyle=serving[1].color; ctx.fill();
     }
     if(st.waiting.length){
-      ctx.fillStyle='#fbbf24'; ctx.beginPath();
-      ctx.arc(st.px+9,st.py-9,Math.min(9,5+st.waiting.length*0.3),0,7); ctx.fill();
-      ctx.fillStyle='#0f172a'; ctx.font='bold 9px sans-serif';
+      const num=String(st.waiting.length);
+      const bx=st.px+10*uiK, by=st.py-10*uiK;
+      const br=Math.max(10,Math.min(13,8+num.length*1.5))*uiK;
+      ctx.fillStyle='#fbbf24'; ctx.beginPath(); ctx.arc(bx,by,br,0,7); ctx.fill();
+      ctx.strokeStyle='#0f172a'; ctx.lineWidth=Math.max(1,1.5*uiK); ctx.stroke();
+      ctx.fillStyle='#0f172a'; ctx.font=uiFont(11);
       ctx.textAlign='center'; ctx.textBaseline='middle';
-      ctx.fillText(String(st.waiting.length),st.px+9,st.py-9);
+      strokeNum(num,bx,by); ctx.fillText(num,bx,by);
     }
     if(S.selected && S.selected.kind==='station' && S.selected.id===st.id){
       ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.setLineDash([3,3]);
@@ -930,10 +1065,14 @@ function draw(){
     ctx.beginPath(); ctx.arc(len/2-3,0,2,0,7); ctx.fill(); ctx.globalAlpha=1;
     ctx.restore();
     if(tr.riders.length){
-      ctx.fillStyle='rgba(15,23,42,.8)'; ctx.beginPath(); ctx.arc(tr.x,tr.y-13,9,0,7); ctx.fill();
-      ctx.fillStyle='#4ade80'; ctx.font='bold 10px sans-serif';
+      const num=String(tr.riders.length);
+      const bx=tr.x, by=tr.y-14*uiK;
+      const br=Math.max(10,Math.min(13,8+num.length*1.5))*uiK;
+      ctx.fillStyle='rgba(15,23,42,.9)'; ctx.beginPath(); ctx.arc(bx,by,br,0,7); ctx.fill();
+      ctx.strokeStyle='#4ade80'; ctx.lineWidth=Math.max(1,1.2*uiK); ctx.stroke();
+      ctx.fillStyle='#86efac'; ctx.font=uiFont(11);
       ctx.textAlign='center'; ctx.textBaseline='middle';
-      ctx.fillText(String(tr.riders.length),tr.x,tr.y-13);
+      strokeNum(num,bx,by); ctx.fillText(num,bx,by);
     }
     if(S.selected && S.selected.kind==='train' && S.selected.id===tr.id){
       ctx.strokeStyle='#fff'; ctx.lineWidth=1.5; ctx.setLineDash([3,3]);
@@ -948,8 +1087,9 @@ function draw(){
   }
   for(const f of S.floaters){
     ctx.globalAlpha=clamp(f.life,0,1);
-    ctx.fillStyle=f.color; ctx.font='bold 12px sans-serif'; ctx.textAlign='center';
-    ctx.fillText(f.text,f.x,f.y-(1-f.life)*18);
+    ctx.fillStyle=f.color; ctx.font=uiFont(14); ctx.textAlign='center'; ctx.textBaseline='middle';
+    const fy=f.y-(1-f.life)*18*uiK;
+    strokeNum(f.text,f.x,fy); ctx.fillText(f.text,f.x,fy);
     ctx.globalAlpha=1;
   }
 }
@@ -1144,14 +1284,16 @@ function serializeState(){
     achievements: S.achievements.slice(), paused: S.paused,
     nextId: S.nextId, zoom: S.zoom,
     spawnAcc: S.spawnAcc, autoSave: S.autoSave, seed: S.seed, customTerrain: S.customTerrain,
-    mods: S.mods.slice(), mapW: MAP_W, mapH: MAP_H
+    mods: S.mods.slice(), custom: S.custom||{}, mapW: MAP_W, mapH: MAP_H
   };
 }
 function loadState(data){
   if(!data || data.version!==SAVE_VERSION) throw new Error('存档版本不兼容');
+  applyModConfig();
   applyMapGeometry();
   if(!Array.isArray(data.tiles) || data.tiles.length!==MAP_W*MAP_H) throw new Error('地图数据无效（模组可能已改变）');
   const f = freshState();
+  f.custom = {...MOD_CONFIG};
   f.mods = activeMods();
   f.funds = Number(data.funds)||0;
   f.tiles = data.tiles.map(t=>({type:t.type,size:t.size,acc:0,stationId:null}));
@@ -1587,7 +1729,9 @@ function loop(now){
 }
 
 function newGame(seed){
+  applyModConfig();
   S=freshState();
+  S.custom = {...MOD_CONFIG};
   S.mods = activeMods();
   applyMapGeometry();
   S.seed = (Number.isInteger(seed) && seed>=1 && seed<=SEED_MAX) ? seed : randomSeed();

@@ -291,8 +291,30 @@
     return tiles.map(t=>t.type[0]+t.size).join('');
   }
 
+  // ---------- 模组可覆盖的地形显示参数 ----------
+  const BASE_ZONE_COLORS = JSON.parse(JSON.stringify(ZONE_COLORS));
+  const BASE_ZONE_NAMES = {...ZONE_NAMES};
+  function resetParams(){
+    for(const k in ZONE_COLORS) ZONE_COLORS[k] = {...BASE_ZONE_COLORS[k]};
+    for(const k in ZONE_NAMES) ZONE_NAMES[k] = BASE_ZONE_NAMES[k];
+  }
+  function applyParams(params){
+    if(!params || typeof params!=='object') return;
+    if(params.zoneColors && typeof params.zoneColors==='object'){
+      for(const [k,v] of Object.entries(params.zoneColors)){
+        if(ZONE_COLORS[k] && v && typeof v==='object') Object.assign(ZONE_COLORS[k], v);
+      }
+    }
+    if(params.zoneNames && typeof params.zoneNames==='object'){
+      for(const [k,v] of Object.entries(params.zoneNames)){
+        if(k in ZONE_NAMES) ZONE_NAMES[k]=String(v);
+      }
+    }
+  }
+
   global.TERRAIN = {
     MAP_W, MAP_H, TILE, SEED_MAX, ZONE_COLORS, ZONE_NAMES,
-    BUILDABLE, mulberry32, generateTiles, drawTerrain, signature
+    BUILDABLE, mulberry32, generateTiles, drawTerrain, signature,
+    resetParams, applyParams
   };
 })(window);

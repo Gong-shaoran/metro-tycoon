@@ -123,6 +123,7 @@
 
   function modEffects(){
     let sw=1, sh=1, salt=0, island=false;
+    const params={};
     try{
       const a=JSON.parse(localStorage.getItem('metroTycoon_mods')||'[]');
       for(const x of a){
@@ -131,8 +132,14 @@
         if(e.mapScale){ sw*=e.mapScale.w||1; sh*=e.mapScale.h||1; }
         if(e.seedSalt) salt=(salt^(e.seedSalt>>>0))>>>0;
         if(e.island) island=true;
+        if(e.params && typeof e.params==='object') Object.assign(params,e.params);
+        for(const [k,v] of Object.entries(e)){
+          if(!['mapScale','seedSalt','island','params'].includes(k)) params[k]=v;
+        }
       }
     }catch(e){}
+    if(TERRAIN.resetParams) TERRAIN.resetParams();
+    if(TERRAIN.applyParams) TERRAIN.applyParams({zoneColors:params.zoneColors,zoneNames:params.zoneNames});
     return { sw, sh, salt, island };
   }
   const fx=modEffects();

@@ -71,53 +71,62 @@
         <p class="dim" style="font-size:12px; margin-bottom:18px">以下模组由游戏官方提供，点击即可下载 .mtm 文件。</p>
         <div id="official-list"></div>
         <!--
-          【问题2答案：能否自行编写模组 / 预留接口说明】
-          可以。模组本质是一个 UTF-8 编码的 JSON 文本文件，扩展名必须是 .mtm，
+          【问题2答案：能否自行编写模组 / 通用接口说明】
+          可以。模组可以是任意 JSON 对象，扩展名必须是 .mtm，编码 UTF-8；
           不需要修改 index.html / game.js / terrain.js 等任何游戏文件。
+          安装不再强制要求 format / version / id / effects：
+          id 缺省时自动生成，effects 缺省时按空对象处理，任何 JSON 对象都会被游戏认可。
 
-          1) 文件格式（安装时校验 format、version、id、effects）：
+          1) 示例（推荐写法）：
           {
-            "format": "metroTycoon_mod",
-            "version": 1,
-            "id": "my-first-mod",
+            "id": "my-mod",
             "name": "我的模组",
-            "modVersion": "1.0",
-            "type": "map",
-            "description": "自定义地图模组",
             "effects": {
               "mapScale": { "w": 2, "h": 2 },
               "seedSalt": 123456789,
-              "island": true
+              "island": true,
+              "STATION_COST": 100,
+              "TRACK_COST.water": 100,
+              "TRAIN_TYPES.metro.speed": 2.5,
+              "settings": { "fare": 2, "demand": 1.5 },
+              "params": { "zoneColors": { "park": { "ground": "#123456" } } }
             }
           }
-          必填：format = "metroTycoon_mod"、version = 1、id（唯一标识）、effects（对象，可为空 {}）。
-          name / modVersion / type / description 可选，但建议填写。JSON 文件本身不能写注释。
-          再次安装相同 id 的模组会覆盖已安装的同名模组。
+          参数可直接写在 effects 顶层，也可统一写在 effects.params 中，效果相同。
+          JSON 文件本身不能写注释。
 
-          2) 预留接口：effects 中只有以下 3 个键会被读取，其他键一律忽略。
-             mapScale.w / mapScale.h：地图宽高倍率，默认 1；多个模组相乘；
-               最终尺寸 = round(48 * w) × round(32 * h)，最小 8 × 8。
-               倍率过大虽可生成，但会明显增加渲染与寻路开销，建议不超过 4。
-             seedSalt：32 位无符号整数，与种子按位异或生成全新地形；
-               多个模组按位异或叠加；0 或不填表示不偏移。
-             island：布尔值 true 开启海岛地形（外圈海域 + 内侧沙滩，沙滩外围只有海域）；
-               多个模组只要有一个为 true 即生效。
-          模组不是脚本：不能写函数、事件或任意逻辑，也不能直接改票价、造价、客流等参数
-          （这些参数在自定义地形工具中调整）。
+          2) 地形效果（三个特殊键）：
+             mapScale.w / h：地图宽高倍率，多个模组相乘，最终 round(48*w) × round(32*h)，最小 8×8。
+             seedSalt：32 位整数，与种子按位异或，多个模组异或叠加；0 或不填表示不偏移。
+             island：true 开启海岛地形（外圈海域 + 沙滩，沙滩外围只有海域），多个模组取任一为真。
 
-          3) 制作与导入：
-             1. 用记事本或 VS Code 把上述 JSON 另存为 my-first-mod.mtm，编码 UTF-8，扩展名必须是 .mtm。
-             2. 游戏左侧「🧩 模组中心」→「选择 .mtm 模组文件」→ 选中该文件（安装后默认启用）。
-             3. 在「已安装模组」确认开关为「已启用」，点「← 返回游戏」；重新进入游戏后生效。
-             4. 模组改变地图尺寸后旧存档无法匹配，游戏会自动按新地图开局；
-                切换模组会覆盖现有存档，操作前请先备份。
+          3) 可覆盖的任意游戏参数（写在 effects 或 effects.params 中）：
+             顶层标量：STATION_COST、START_FUNDS、SEED_MAX、CATCHMENT、BEACH_CATCHMENT、
+               BEACH_TRIP_CHANCE、DWELL_TIME、DAY_SECONDS、MONTH_DAYS、YEAR_MONTHS。
+             点号路径：TRACK_COST.<地形>、TRACK_MAINT.<地形>、TRAIN_TYPES.<车型>.<字段>、
+               settings.fare / demand / opcost / speed（DEFAULT_SETTINGS.* 同义）。
+             新增车型：TRAIN_TYPES.monorail 传入完整对象即可出现在购车列表。
+             整体对象：TRACK_COST、TRACK_MAINT、TRAIN_TYPES、settings（逐字段合并）。
+             显示相关：zoneColors.<地形>.ground / building、zoneNames.<地形>。
+             数值字段会自动转为数字。未识别的字段原样保存在 window.MOD_CONFIG
+             和存档的 custom 字段中，不会导致安装失败。
+             多个模组按安装顺序叠加，后者的同名参数覆盖前者。
 
-          4) 一致性：种子预览页与自定义地形页读取同一组已启用模组，
-             同一种子在这两个工具中看到的地图与游戏一致（海岛效果同样显示海域与沙滩）。
+          4) 边界：模组是纯数据，不能写函数、事件或任意逻辑；
+             参数覆盖仅对下一次开局或重新进入游戏生效，运行中的列车与乘客不会追溯改变。
+
+          5) 制作与导入：
+             1. 用记事本或 VS Code 把 JSON 另存为 my-mod.mtm（UTF-8，扩展名必须是 .mtm）。
+             2. 游戏左侧「🧩 模组中心」→「选择 .mtm 模组文件」→ 选中文件（安装后默认启用）。
+             3. 在「已安装模组」确认已启用，点「← 返回游戏」，重新进入游戏后生效。
+             4. 改变地图尺寸后旧存档无法匹配，游戏会自动按新地图开局；切换模组会覆盖现有存档，请先备份。
+
+          6) 一致性：种子预览页与自定义地形页读取同一组已启用模组，
+             同一种子在这两个工具中看到的地图与游戏一致（海岛效果与地形配色同样同步）。
         -->
         <div class="mod-card" style="border-style:dashed">
           <h3>模组兼容性</h3>
-          <p class="mod-desc">模组文件是 JSON 格式，扩展名统一为 <b>.mtm</b>。每个模组可在 <code>effects</code> 中声明效果：<code>mapScale</code> 按比例放大地图（多个模组相乘），<code>seedSalt</code> 用于重新计算种子地形（多个模组按位异或叠加），<code>island</code> 开启海岛地形。因此不同模组可以同时启用，「更大的地图」与「海岛地图」叠加时会生成更大的海岛。</p>
+          <p class="mod-desc">模组文件是任意 JSON 对象，扩展名统一为 <b>.mtm</b>，不再要求固定字段。<code>effects</code> 中除了 <code>mapScale</code> / <code>seedSalt</code> / <code>island</code> 三个地形效果外，现在还可以写<b>任意游戏参数</b>（直接写或写在 <code>effects.params</code> 中），例如 <code>STATION_COST</code>、<code>TRACK_COST.water</code>、<code>TRAIN_TYPES.metro.speed</code>、<code>settings.fare</code>、<code>zoneColors</code> 等；未知字段会被保留但不会报错。多个模组按顺序叠加，后启用的覆盖先启用的。详见本文件中的接口注释。</p>
         </div>
       </div>
     </div>
@@ -224,8 +233,11 @@
     reader.onload=()=>{
       try{
         const m=JSON.parse(reader.result);
-        if(!m || m.format!=='metroTycoon_mod' || m.version!==1) throw new Error('不是有效的 .mtm 模组');
-        if(!m.id || !m.effects) throw new Error('模组缺少必要字段');
+        if(!m || typeof m!=='object' || Array.isArray(m)) throw new Error('模组内容必须是 JSON 对象');
+        // 任意 JSON 对象都会被接受：id / effects / format / version 均可缺省
+        m.id = typeof m.id==='string' && m.id.trim() ? m.id : ('mod-'+Date.now().toString(36));
+        m.name = m.name || m.id;
+        m.effects = (m.effects && typeof m.effects==='object') ? m.effects : {};
         if(!confirmOverwrite()) return;
         const list=installed();
         const idx=list.findIndex(x=>x.mod.id===m.id);
